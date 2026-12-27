@@ -1,0 +1,260 @@
+package apimapper;
+
+import apimapper.Model.*;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.microsoft.playwright.BrowserContext;
+import com.microsoft.playwright.options.Cookie;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.regex.Pattern;
+import java.util.stream.*;
+import static apimapper.Util.*;
+
+/** 권한 재검증: 각 API 를 모든 권한의 인증 정보로 다시 호출해 접근 가능 여부를 판정하고, 숨은 경로 후보를 확인한다 */
+final class Replay {
+    // 다른 권한 계정의 세션이나 계정을 망가뜨리는 경로는 재호출하지 않는다
+    static final Pattern NEVER = rx("logout|signout|withdraw|unregister|password|passwd|signup|register|refresh");
+    static final Pattern PRIV = rx("rank|role|admin|level|grade|perm|authori|is_?admin|owner|privilege|group");
+    static final Set<String> ABSENT = Set.of("NOT_FOUND", "ERROR", "METHOD_NA");
+    static final class AuthInfo { String authorization; Map<String, String> extra = new LinkedHashMap<>(); List<Cookie> cookies = List.of(); }
+
+    final Cfg cfg; final List<Cfg.Role> roles; final Map<String, AuthInfo> auth; final Map<String, Integer> level = new HashMap<>(); String spaIndex;
+    final Map<String, CompletableFuture<Object[]>> baseCache = new ConcurrentHashMap<>();
+    Cfg.Role top;
+
+    Replay(Cfg cfg, List<Cfg.Role> all, Map<String, AuthInfo> auth) {
+        this.cfg = cfg; this.auth = auth;
+        roles = all.stream().filter(r -> !r.disposable).toList(); // 일회용 계정은 이미 탈퇴했다
+        roles.forEach(r -> level.put(r.name, r.level));
+        top = roles.stream().sorted((a, b) -> b.level - a.level).findFirst().orElse(null);
+    }
+
+    /** 재검증 직전에 권한별로 새로 로그인해 신선한 토큰과 쿠키를 얻는다 */
+    static Map<String, AuthInfo> freshAuth(Cfg cfg, List<Cfg.Role> roles) {
+        Map<String, AuthInfo> out = new LinkedHashMap<>();
+        try (Session s = new Session(cfg)) {
+            for (Cfg.Role role : roles) {
+                if (role.disposable) continue;
+                AuthInfo a = new AuthInfo(); out.put(role.name, a);
+                if (role.username == null) continue;
+                BrowserContext c = s.browser.newContext(new com.microsoft.playwright.Browser.NewContextOptions().setIgnoreHTTPSErrors(true));
+                scopeGuard(c, cfg);
+                Auth.Store st = new Auth.Store(); Auth.sniff(c, st, cfg);
+                Auth.Result r = Auth.login(c, cfg, role);
+                for (int i = 0; i < 10 && st.authorization == null; i++) sleep(r.page(), 300); // 첫 화면 API 가 토큰 헤더를 보낼 때까지
+                a.authorization = st.authorization; a.extra = new LinkedHashMap<>(st.extraHeaders); a.cookies = c.cookies();
+                log("[replay] " + role.name + " 인증 준비: " + (r.ok() ? "ok" : "FAIL") + ", bearer=" + (a.authorization != null ? "yes" : "no") + ", cookies=" + a.cookies.size());
+                c.close();
+            }
+        }
+        return out;
+    }
+
+    private Map<String, String> headers(String url, Map<String, String> raw, String role, String ok, String ov) {
+        Map<String, String> h = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        raw.forEach((k, v) -> {
+            String l = k.toLowerCase(Locale.ROOT);
+            if (l.matches("authorization|cookie|host|content-length|connection|accept-encoding") || k.startsWith(":")) return;
+            if (l.startsWith("x-") && !l.contains("requested-with")) return; // 원래 요청자의 커스텀 헤더는 대상 권한의 것으로 바꾼다
+            h.put(k, v);
+        });
+        AuthInfo a = auth.get(role);
+        if (a != null) {
+            if (a.authorization != null) h.put("authorization", a.authorization);
+            h.putAll(a.extra);
+            U u = U.of(url);
+            String ck = a.cookies.stream().filter(c -> (u.hostname.equals(c.domain.replaceFirst("^\\.", "")) || u.hostname.endsWith(c.domain)) && u.pathname.startsWith(c.path == null ? "/" : c.path)).map(c -> c.name + "=" + c.value).collect(Collectors.joining("; "));
+            if (!ck.isEmpty()) h.put("cookie", ck);
+        }
+        if (ok != null) h.put(ok, ov);
+        return h;
+    }
+    private Res call(String method, String url, Map<String, String> h, String body) { return send(HTTP, method, url, h, body, 15000); }
+
+    static String classify(Res r, String spa) {
+        int s = r.status();
+        if (s == 0) return "ERROR"; if (s == 401) return "DENY_401"; if (s == 403) return "DENY_403"; if (s == 404) return "NOT_FOUND"; if (s == 405) return "METHOD_NA";
+        if (s >= 300 && s < 400) return has(rx("login|signin"), r.h("location")) ? "DENY_REDIRECT" : "REDIRECT";
+        if (s >= 500) return "ERROR_5XX"; if (s >= 400) return "CLIENT_" + s;
+        if (r.ct().contains("text/html") && spa != null && r.body().equals(spa)) return "NOT_FOUND";
+        if (r.ct().contains("json")) {
+            JsonNode j = parse(r.body());
+            if (j != null && j.isObject()) {
+                String code = Stream.of("error", "code", "status").map(j::get).filter(n -> n != null && !n.isNull() && !(n.isBoolean() && !n.asBoolean()) && !(n.isTextual() && n.asText().isEmpty()) && !(n.isNumber() && n.asDouble() == 0)).findFirst().map(JsonNode::toString).orElse("");
+                if (j.path("success").isBoolean() && !j.get("success").asBoolean() || has(Pattern.compile("FORBIDDEN|UNAUTHORI|DENIED|NO_PERMISSION"), code.toUpperCase(Locale.ROOT))) return "DENY_BODY";
+            }
+        }
+        return "ALLOW";
+    }
+    static String shape(String text) { return parse(text) == null ? null : jsonKeys(text).stream().sorted().collect(Collectors.joining(",")); }
+
+    ReplayResult run(List<Endpoint> inv, List<Candidate> cands) {
+        ExecutorService pool = Executors.newCachedThreadPool();
+        try {
+            Res idx = send(HTTP_FOLLOW, "GET", cfg.target, Map.of(), null, 30000);
+            spaIndex = idx.status() == 0 ? null : idx.body();
+            ReplayResult out = new ReplayResult(); out.anyAuthRole = top == null ? null : top.name;
+            // GET → POST/PUT/PATCH → DELETE (먼저 지우면 뒤 검증 대상이 사라짐)
+            List<Endpoint> ordered = new ArrayList<>(inv);
+            ordered.sort(Comparator.comparingInt(e -> READ.contains(e.method) ? 0 : e.method.equals("DELETE") ? 2 : 1));
+            for (Endpoint ep : ordered) out.results.add(check(ep, pool));
+
+            // 관찰되지 않은 후보는 GET 으로 존재 여부만 확인. 탐침은 여러 개를 동시에 보내고, 도는 중에 새 후보가 생길 수 있어 빌 때까지 돈다
+            List<Cfg.Role> quick = new ArrayList<>(); if (top != null) quick.add(top);
+            roles.stream().filter(r -> r.level == 0).findFirst().ifPresent(quick::add);
+            Queue<Candidate> q = new ConcurrentLinkedQueue<>(cands);
+            Set<String> seenT = ConcurrentHashMap.newKeySet(); cands.forEach(c -> seenT.add(c.template));
+            List<ProbeRow> probes = Collections.synchronizedList(out.probes);
+            while (!q.isEmpty()) {
+                List<Future<?>> fs = new ArrayList<>();
+                for (int i = 0; i < Math.max(1, cfg.replay.concurrency); i++) fs.add(pool.submit(() -> { for (Candidate c; (c = q.poll()) != null; ) probe(c, quick, q, seenT, probes); }));
+                for (var f : fs) join(f);
+            }
+            out.probes.sort((a, b) -> lc(a.template, b.template));
+            out.results.sort((a, b) -> { int c = lc(a.template, b.template); return c != 0 ? c : lc(a.method, b.method); });
+            log("[replay] endpoints=" + out.results.size() + ", candidate probes=" + out.probes.size() + " (존재 추정 " + out.probes.stream().filter(p -> p.exists).count() + ")");
+            return out;
+        } finally { pool.shutdownNow(); }
+    }
+    static void join(Future<?> f) { try { f.get(); } catch (ExecutionException e) { throw new RuntimeException(e.getCause()); } catch (InterruptedException e) { throw new RuntimeException(e); } }
+
+    private Row check(Endpoint ep, ExecutorService pool) {
+        Row row = new Row(); row.key = ep.key; row.method = ep.method; row.template = ep.template;
+        List<Sample> usable = ep.samples.stream().filter(s -> level.containsKey(s.role) && s.status > 0).toList();
+        if (ep.heldOnly || usable.isEmpty()) { // 보류만 하고 보낸 적 없는 API, 일회용 계정만 부른 API 는 재호출하지 않는다
+            row.sampleUrl = ep.samples.get(0).url; row.sampleRole = ep.samples.get(0).role; row.held = ep.heldOnly;
+            for (var r : roles) row.roles.put(r.name, cell(ep, r, ep.heldOnly ? "SKIPPED_HELD" : "SKIPPED_UNSAFE"));
+            return row;
+        }
+        List<Sample> good = usable.stream().filter(s -> s.status < 400).toList();
+        Sample sm = (good.isEmpty() ? usable : good).stream().sorted((a, b) -> level.get(b.role) - level.get(a.role)).findFirst().get(); // 가장 높은 권한이 성공한 샘플
+        row.sampleUrl = sm.url; row.sampleRole = sm.role;
+        boolean safe = READ.contains(ep.method);
+        boolean testable = cfg.replay.methods.stream().anyMatch(m -> m.equalsIgnoreCase(ep.method)) || cfg.replay.allowUnsafeMethods && !safe && !has(NEVER, ep.template);
+        String owner = shape(sm.resBody);
+        Map<String, Cell> cells = new ConcurrentHashMap<>();
+        java.util.function.Consumer<Cfg.Role> one = role -> {
+            if (!testable) { cells.put(role.name, cell(ep, role, "SKIPPED_UNSAFE")); return; }
+            Res r = call(ep.method, sm.url, headers(sm.url, sm.rawReqHeaders, role.name, null, null), sm.postData);
+            Cell c = cell(ep, role, classify(r, spaIndex));
+            c.status = r.status(); c.sameShapeAsOwner = c.result.equals("ALLOW") && owner != null && owner.equals(shape(r.body())); c.bodySample = truncate(r.body(), 600);
+            cells.put(role.name, c);
+            nap(cfg.replay.delayMs);
+        };
+        // 조회는 계정별로 동시에, 쓰기는 앞 계정의 결과가 뒤 계정에 영향을 주므로 차례로
+        if (safe) { var fs = roles.stream().map(r -> pool.submit(() -> one.accept(r))).toList(); fs.forEach(Replay::join); } else roles.forEach(one);
+        roles.forEach(r -> row.roles.put(r.name, cells.get(r.name)));
+        if (testable) { // 하위 권한 요청에 상위 권한의 헤더 값을 넣어 본다
+            Map<String, String> hs = new LinkedHashMap<>();
+            sm.rawReqHeaders.forEach((k, v) -> { if (k.toLowerCase(Locale.ROOT).startsWith("x-") && has(PRIV, k)) hs.put(k, v); });
+            cfg.privHeaders.forEach((k, v) -> { if (hs.keySet().stream().noneMatch(k::equalsIgnoreCase)) hs.put(k, v); });
+            int max = roles.stream().mapToInt(r -> r.level).max().orElse(0);
+            hs.forEach((k, v) -> {
+                Set<String> vals = new LinkedHashSet<>(); if (v != null && !v.isEmpty()) { vals.add(v); if (v.matches("\\d+")) vals.add(String.valueOf(max)); }
+                for (var role : roles) {
+                    if (role.level >= level.get(sm.role) || row.roles.get(role.name).result.equals("ALLOW")) continue;
+                    for (String val : vals) {
+                        Res r = call(ep.method, sm.url, headers(sm.url, sm.rawReqHeaders, role.name, k, val), sm.postData);
+                        Tamper t = new Tamper(); t.role = role.name; t.header = k; t.value = val; t.result = classify(r, spaIndex); t.status = r.status();
+                        row.tamper.add(t);
+                        if (t.result.equals("ALLOW")) break;
+                    }
+                }
+            });
+        }
+        return row;
+    }
+    private static Cell cell(Endpoint ep, Cfg.Role r, String result) { Cell c = new Cell(); c.observed = ep.byRole.containsKey(r.name); c.result = result; return c; }
+
+    private Res get(String url, Cfg.Role role) { return call("GET", url, headers(url, Map.of("accept", "application/json"), role.name, null, null), null); }
+    /** 기준선: 같은 부모 아래 '일부러 없는 경로'의 응답(상태 코드, 본문 구조). 후보 응답이 이것과 다를 때만 존재로 본다 */
+    private Object[] baseline(String url, Cfg.Role role) {
+        U u = U.of(url);
+        String parent = u.pathname.replaceFirst("/[^/]*\\z", ""), k = parent + "|" + role.name;
+        CompletableFuture<Object[]> mine = new CompletableFuture<>(), old = baseCache.putIfAbsent(k, mine);
+        if (old != null) return old.join();
+        Res r = get(u.origin() + parent + "/zz" + Long.toString(ThreadLocalRandom.current().nextLong(1L << 40), 36), role);
+        Object[] v = {r.status(), shape(r.body())};
+        mine.complete(v);
+        return v;
+    }
+    private void probe(Candidate c, List<Cfg.Role> quick, Queue<Candidate> q, Set<String> seenT, List<ProbeRow> out) {
+        ProbeRow row = new ProbeRow(); row.template = c.template; row.source = c.source;
+        row.url = c.url != null ? c.url : U.of(c.template.replaceAll("\\{[a-z]+\\}", "1"), cfg.target).href();
+        String url = row.url;
+        java.util.function.Consumer<Cfg.Role> one = role -> {
+            Res r = get(url, role); Object[] b = baseline(url, role);
+            Cell x = new Cell(); x.result = classify(r, spaIndex); x.status = r.status(); x.baseline = (Integer) b[0];
+            x.differs = r.status() != (Integer) b[0] || r.status() < 300 && !Objects.equals(shape(r.body()), b[1]);
+            row.roles.put(role.name, x);
+            nap(cfg.replay.delayMs);
+        };
+        List<Cfg.Role> first = c.dictionary ? quick : roles; // 사전 후보는 최고 권한과 비로그인으로 먼저 보고, 있을 때만 나머지까지
+        first.forEach(one);
+        java.util.function.BooleanSupplier hit = () -> row.roles.values().stream().anyMatch(r -> truthy(r.differs) && !ABSENT.contains(r.result));
+        for (String alt : c.altUrls) {
+            if (hit.getAsBoolean()) break;
+            Res r = get(alt, top);
+            if (r.status() == (Integer) baseline(alt, top)[0] || ABSENT.contains(classify(r, spaIndex))) continue;
+            row.url = alt;
+            for (var role : roles) {
+                Res r2 = get(alt, role); int b2 = (Integer) baseline(alt, role)[0];
+                Cell x = new Cell(); x.result = classify(r2, spaIndex); x.status = r2.status(); x.baseline = b2; x.differs = r2.status() != b2; row.roles.put(role.name, x);
+            }
+        }
+        for (var role : roles) { // 계정마다 자기 값으로 채운 주소로 확인 (본인 것만 보이는 자원)
+            if (hit.getAsBoolean()) break;
+            String ru = c.roleUrls.get(role.name);
+            if (ru == null || ru.equals(row.url)) continue;
+            Res r2 = get(ru, role); int b2 = (Integer) baseline(ru, role)[0]; String res2 = classify(r2, spaIndex);
+            if (r2.status() == b2 || ABSENT.contains(res2)) continue;
+            Cell x = new Cell(); x.result = res2; x.status = r2.status(); x.baseline = b2; x.differs = true; x.url = ru; row.roles.put(role.name, x);
+        }
+        if (c.dictionary && hit.getAsBoolean()) roles.stream().filter(r -> !first.contains(r)).forEach(one);
+        row.exists = hit.getAsBoolean();
+        if (c.dictionary && !row.exists) return; // 사전 후보 중 없는 것은 남기지 않는다
+        out.add(row);
+        String last = c.template.substring(c.template.lastIndexOf('/') + 1);
+        if (row.exists && !last.matches("\\{.*\\}") && !c.suffixed && row.roles.values().stream().anyMatch(r -> r.result.equals("ALLOW")))
+            for (String w : cfg.probe.suffixWords) { // 새로 확인한 경로에도 접미 단어를 붙여 한 단계 더
+                String t = c.template + w;
+                if (!seenT.add(t)) continue;
+                Candidate n = new Candidate(); n.template = t; n.url = url.replaceFirst("[?#].*\\z", "") + w; n.source = "dictionary(suffix, 2단계)"; n.dictionary = n.suffixed = true;
+                q.add(n);
+            }
+    }
+
+    /** 재검증 결과에서 권한 이상 징후를 뽑는다 */
+    static List<Issue> findIssues(List<Cfg.Role> roles, List<Endpoint> inv, ReplayResult rp) {
+        Map<String, Integer> lv = new HashMap<>(); roles.forEach(r -> lv.put(r.name, r.level));
+        Map<String, Endpoint> by = new HashMap<>(); inv.forEach(e -> by.put(e.key, e));
+        List<Issue> out = new ArrayList<>();
+        for (Row row : rp.results) {
+            Endpoint ep = by.get(row.key);
+            if (ep == null) continue;
+            List<String> obs = ep.byRole.entrySet().stream().filter(e -> e.getValue().statuses.keySet().stream().mapToInt(Integer::parseInt).anyMatch(s -> s > 0 && s < 400)).map(Map.Entry::getKey).toList();
+            if (obs.isEmpty()) continue;
+            int min = obs.stream().mapToInt(r -> lv.getOrDefault(r, 0)).min().getAsInt();
+            for (var role : roles) {
+                Cell c = row.roles.get(role.name);
+                if (c == null || !"ALLOW".equals(c.result) || truthy(c.observed)) continue;
+                if (role.level < min) out.add(new Issue(role.level == 0 ? "high" : "medium", role.level == 0 ? "비인증 접근 가능" : "하위 권한 접근 가능 (수직 권한 상승 의심)", row.key, role.name, row.sampleUrl,
+                        "화면에서는 " + String.join(", ", obs) + "만 호출했는데 " + role.name + " 권한으로 재호출해도 성공" + (truthy(c.sameShapeAsOwner) ? " (응답 구조 동일)" : "")));
+                else if (role.level == min && row.template.matches(".*\\{(id|uuid|hash|token)\\}.*")) {
+                    ByRole own = ep.byRole.get(role.name);
+                    if (own == null || !own.urls.contains(row.sampleUrl)) out.add(new Issue("medium", "같은 등급 타 사용자 객체 접근 (IDOR 의심)", row.key, role.name, row.sampleUrl, row.sampleRole + "의 객체를 " + role.name + "이 재호출해 성공. 공유 데이터인지 사람이 확인 필요"));
+                }
+            }
+            for (Tamper t : row.tamper) if (t.result.equals("ALLOW")) out.add(new Issue("high", "권한 헤더 변조로 권한 상승", row.key, t.role, row.sampleUrl, t.role + " 요청에 " + t.header + ": " + t.value + " 를 넣자 거부 → 성공으로 바뀜"));
+        }
+        Map<String, List<String>> priv = new LinkedHashMap<>();
+        for (Endpoint e : inv) Stream.of(e.query, e.body, e.headers).flatMap(Collection::stream).filter(n -> has(PRIV, n)).forEach(n -> priv.computeIfAbsent(n, k -> new ArrayList<>()).add(e.key));
+        priv.forEach((n, e) -> out.add(new Issue("info", "권한 관련 파라미터/헤더 (변조 테스트 대상)", n, "-", "", e.size() + "개 엔드포인트에서 사용: " + e.stream().limit(6).collect(Collectors.joining(", ")) + (e.size() > 6 ? " …" : ""))));
+        for (ProbeRow p : rp.probes) if (p.exists) {
+            String al = p.roles.entrySet().stream().filter(e -> e.getValue().result.equals("ALLOW")).map(Map.Entry::getKey).collect(Collectors.joining(","));
+            out.add(new Issue("info", "화면에서 호출되지 않은 숨은 API 후보", "GET " + p.template, al.isEmpty() ? "-" : al, p.url, "출처 " + p.source + "; " + p.roles.entrySet().stream().map(e -> e.getKey() + "=" + e.getValue().status).collect(Collectors.joining(" "))));
+        }
+        out.sort(Comparator.comparingInt(i -> List.of("high", "medium", "info").indexOf(i.severity)));
+        return out;
+    }
+}

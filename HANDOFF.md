@@ -1,0 +1,238 @@
+# PullKeeper 보일러플레이트 인계
+
+2026-12-28 기준. 개발팀 여섯 명이 이어서 만들 수 있게 지금 상태를 적었다. 켜는 방법과 코드 규칙은 아래 "개발 가이드"에 있다.
+
+## 한눈에 보기
+
+- 공통 코드, DB, 프로젝트 예시, 크롤러 실행까지 돌아간다. 나머지 모듈은 자리만 있다.
+- **로그인은 없다.** 담당이 만들 때까지 모든 요청을 "개발용 회원"이 보낸 것으로 본다.
+- 기준 문서는 개발 명세서 v0.6과 ERD v0.8이다. 이름 PullKeeper는 아직 확정이 아니다.
+
+## 공통 항목
+
+모든 모듈이 함께 쓴다. 고치면 모두에게 영향이 가므로 바꾸기 전에 팀에 알린다.
+
+### 서버 (`backend/app/src/main/java/com/pullkeeper`)
+
+| 항목 | 쓰는 법 | 위치 |
+|---|---|---|
+| 성공 응답 | `ApiResponse.ok(값)`으로 감싼다. 응답은 `{ "data": ... }` | `common/response/ApiResponse` |
+| 오류 내기 | `throw new BusinessException(ProjectErrorCode.PROJECT_NOT_FOUND)` | `common/exception/BusinessException` |
+| 오류 응답 | 자동으로 `{ "error": { "code", "message" } }`가 된다. 직접 만들지 않는다 | `common/exception/GlobalExceptionHandler` |
+| 오류 코드 | 자기 모듈의 `XxxErrorCode`에 더한다. 함께 쓰는 것은 `CommonErrorCode`에 있다 | 모듈마다 하나 |
+| 입력 확인 | 요청 `dto`에 `@NotBlank` 등을 붙이고 컨트롤러에서 `@Valid`로 받는다 | `project/dto/ProjectCreateRequest` 참고 |
+| 로그인한 회원 | 컨트롤러에서 `@CurrentUser User me`로 받는다 | `auth/security/CurrentUser` |
+| 내 프로젝트인지 확인 | `projectAccess.requireOwned(projectId, me.getId())`. 남의 것이면 404 | `project/service/ProjectAccess` |
+| 역할과 테스트 계정 읽기 | `targetRoleReader.activeRoles(projectId)` | `project/service/TargetRoleReader` |
+| 계정 비밀번호 암호화 | `AccountPasswordCipher`. 푼 값을 응답이나 로그에 넣지 않는다 | `common/crypto` |
+| 공개 주소, 필터 | 로그인 없이 열 주소만 더한다 | `auth/security/SecurityConfig` |
+| API 문서 | 켜면 저절로 만들어진다. 컨트롤러에 `@Tag`, `@Operation`을 붙인다 | Swagger |
+
+### DB와 실행 환경
+
+| 항목 | 내용 | 위치 |
+|---|---|---|
+| 테이블 | ERD v0.8의 23개. 바꿀 때는 새 파일 `V2__설명.sql`을 만든다 | `backend/app/src/main/resources/db/migration` |
+| 엔티티 | 23개. 주인 모듈에 있고 다른 테이블은 번호(Long)로만 가리킨다 | 모듈마다 `entity` |
+| 비밀값 | `node scripts/init-env.mjs`가 만든다. `.env`는 올리지 않는다 | `.env.example`, `scripts` |
+| MySQL, Redis | Docker로 켠다. Redis는 로그인에 쓸 자리이고 지금 쓰는 코드는 없다 | `docker-compose.yml` |
+| 테스트 | 임시 MySQL로 도는 테스트 5개 | `PullKeeperFlowTest` |
+
+### 화면 (PullKeeper_FE 레포의 `src`)
+
+| 항목 | 쓰는 법 | 위치 |
+|---|---|---|
+| 서버 호출 | `api.get`, `api.post` 등을 쓴다. 오류는 `ApiError`로 온다 | `api/client.ts` |
+| 버튼, 입력칸 | `Button`, `Field` | `components` |
+| 로딩, 빈 화면, 오류 | `Loading`, `Empty`, `Failed` | `components/States.tsx` |
+| 사이드바 | 접은 상태를 기억한다 | `layout/AppLayout.tsx` |
+| 프로젝트 탭 | 구조 파악부터 보고서 생성까지 여섯 개 | `features/project/ProjectLayout.tsx` |
+| 색 | 여기서 한 번에 바꾼다 | `index.css` |
+
+## 모듈별 상태와 담당
+
+| 모듈 | 있는 것 | 만들 것 | 담당 |
+|---|---|---|---|
+| 로그인 `auth` | 회원 엔티티, `@CurrentUser`, 임시 회원 | AUTH-001~005, 로그인과 회원가입 화면 | 정세진(서버), 황지영(화면) |
+| 프로젝트 `project` | PROJ-001~003, 목록과 만들기 화면. 새 기능의 본보기로 넣었다 | 나머지 PROJ, 설정과 대시보드 화면 | 정세진(서버), 황지영(화면) |
+| 구조 파악 `crawl` | CRAWL-001~003, 대기열, 엔진 실행과 중단 | 구조 파악 화면 | 구본영(서버), 황지영(화면) |
+| 결과 저장 | 불리는 자리만 있다 (`view/service/CrawlResultSaver`) | 결과 파일을 DB에 저장 | 이승혁 |
+| API 시각화 `view` | 엔티티 12개, 오류 코드 | VIEW API, 화면 지도, API 목록 | 이승혁(서버), 박한나(지도), 정현준(API 목록) |
+| 수동 진단 `diagnosis` | 엔티티 2개, 빈 컨트롤러와 서비스 | DIAG-001~008 | 정세진(서버), 화면은 확인 필요 |
+| 자동 진단 `diagnosis` | 빈 컨트롤러와 서비스 | 기획과 테이블부터 | 미정 |
+| 증적 관리 `evidence` | 빈 컨트롤러와 서비스 | 기획과 테이블부터 | 미정 |
+| 보고서 `report` | 빈 컨트롤러와 서비스 | 기획과 테이블부터 | 미정 |
+
+## 로그인 담당이 알아야 할 것
+
+1. 토큰을 확인하는 필터를 만들어 `SecurityConfig`의 `DevUserFilter` 자리에 넣는다. 인증의 이름 칸에 `users.public_id`를 넣으면 `@CurrentUser`를 쓰는 다른 코드는 고칠 것이 없다.
+2. 회원가입, 로그인처럼 로그인 없이 여는 주소를 `SecurityConfig`에 더한다.
+3. 화면은 PullKeeper_FE의 `api/client.ts`에 토큰을 붙이고 `AppLayout.tsx`에 로그인 확인을 넣는다. 자리는 주석으로 표시했다.
+4. 끝나면 `DevUserFilter`, `.env.example`의 `DEV_USER`, `application.yaml`의 `dev-user`를 지운다. 개발용 회원으로 만든 데이터는 `docker compose down -v`로 지운다.
+
+JWT 라이브러리와 비밀번호 암호화 설정은 넣어 두지 않았다.
+
+**`DEV_USER`를 켠 서버를 다른 사람이 접속할 수 있는 곳에 올리지 않는다.** 누구나 회원으로 들어온다. 기본은 꺼져 있고, `.env.example`로 만든 로컬 설정에서만 켜진다. 서버도 내 컴퓨터에서만 열리게 해 두었다.
+
+## 알려진 문제
+
+1. **안전 모드도 대상 웹의 데이터를 바꿀 수 있다.** DELETE는 막지만 버튼과 폼에서 나가는 POST와 PUT은 막지 못한다. 엔진에 새로 만들어야 한다 (3.4.5). 그 전에는 데이터가 바뀌어도 되는 실습용 웹만 `RUNNABLE_HOSTS`에 넣는다.
+2. **PushMe가 아닌 웹에서 엔진이 멈출 수 있다.** 서버가 끄고 실패로 표시하지만 원인은 고치지 않았다. 자세한 내용은 아래 "구조 파악 엔진"에 있다.
+3. **실행이 끝나는 순간 DB가 끊기면 "진행 중"으로 남는다.** 서버를 다시 켜면 실패로 정리된다. 그때까지 그 프로젝트는 새로 실행할 수 없다.
+4. **결과 저장이 비어 있어** 완료로 끝나도 API 시각화 탭이 열리지 않는다.
+5. **화면에는 자동 테스트가 없다.**
+
+## 확인한 것과 못 한 것
+
+- 확인: 백엔드 테스트 5개, 화면 빌드, 새로 받은 상태에서 켜서 프로젝트 만들기, 작은 확인용 웹에 진짜 엔진 실행.
+- 못 함: 서버에 연결한 상태로 PushMe와 Juice Shop 실행. 맥과 리눅스에서 켜기.
+
+## 정해야 할 것
+
+- 이름 PullKeeper 확정. 이름은 자바 패키지에도 들어가 나중에 바꾸기 번거롭다.
+- 자동 진단 결과, 증적, 보고서의 테이블. 제안은 이 문서 끝에 있다.
+- 문서에 없어 임의로 정한 것(Flyway, Swagger, 브랜치 규칙, 포트 등). 목록은 아래 "가정"에 있다.
+
+## 개발 가이드
+
+### 처음 켜기
+
+백엔드 레포다. 화면은 [PullKeeper_FE](https://github.com/Some-Push-and-Pull/PullKeeper_FE)에 있다.
+
+필요한 것: Docker Desktop, Java 17 이상, Node 20.19 이상이나 22.12 이상. Maven은 깔지 않아도 된다.
+
+레포 맨 위에서 비밀값을 만들고 MySQL과 Redis를 켠다.
+
+```powershell
+node scripts/init-env.mjs
+docker compose up -d --wait
+```
+
+서버를 켠다. 테이블은 서버가 처음 켜질 때 저절로 만들어진다.
+
+```powershell
+cd backend
+.\mvnw.cmd -pl app spring-boot:run
+```
+
+화면까지 보려면 서버를 켜 둔 채로 PullKeeper_FE를 켠다.
+
+| 주소 | 무엇 |
+|---|---|
+| http://localhost:5174 | 화면 (PullKeeper_FE를 켰을 때). 로그인이 아직 없어 바로 프로젝트 목록이 열린다 |
+| http://localhost:8090/api/swagger-ui.html | API 문서 (Swagger) |
+| localhost:3307 | MySQL. 사용자와 DB 이름은 `pullkeeper`, 비밀번호는 `.env`에 있다 |
+
+포트가 겹치거나 윈도우가 막아 둔 포트라는 오류(`ports are not available`)가 나면 `.env`에서 바꾸고 다시 켠다. 데이터를 모두 지우고 처음부터 하려면 `docker compose down -v`를 쓴다.
+`.env`를 새로 만들면 예전 DB의 비밀번호와 맞지 않으므로 그때도 이 명령을 먼저 쓴다.
+
+### 구조
+
+기능별 모듈로 먼저 나누고, 모듈 안에서 계층으로 나눈다. 서버는 하나다.
+
+```
+backend/app/src/main/java/com/pullkeeper/
+  common/      공통 응답, 예외 처리, 암호화, 설정
+  auth/        1장 로그인 (회원 엔티티와 로그인한 회원 확인만. 로그인은 담당이 만든다)
+  project/     2장 프로젝트 (PROJ-001~003 완성. 새 기능의 본보기)
+  crawl/       2.4장 구조 파악 실행 (CRAWL-001~003 완성. 화면과 결과 저장은 없음)
+  view/        4장 화면과 API 보기 (엔티티와 오류 코드)
+  diagnosis/   5장 수동 진단, 자동 진단 (틀, 수동 진단 엔티티)
+  evidence/    6장 증적 관리 (틀)
+  report/      7장 보고서 생성 (틀)
+backend/app/src/main/resources/db/migration/   테이블 SQL
+backend/crawler/                               구조 파악 엔진 (따로 실행되는 jar)
+```
+
+모듈 안은 `controller → service → repository → entity` 순서로만 부른다. 요청과 응답은 `dto`에 둔다.
+
+#### 지킬 것
+
+1. **엔티티는 응답으로 내보내지 않는다.** 반드시 `dto`로 바꾼다. 비밀번호 같은 칸이 새는 것을 막는다.
+2. **엔티티는 주인 모듈에만 둔다.** 다른 모듈의 데이터는 그 모듈의 서비스로 받는다. 다른 테이블은 객체가 아니라 `Long projectId`처럼 번호로 가리킨다.
+3. **프로젝트 데이터를 쓰는 기능은 `ProjectAccess.requireOwned`부터 부른다.** 남의 프로젝트는 없는 것과 똑같이 404다.
+4. **오류는 `throw new BusinessException(...)` 하나로 낸다.** 코드와 문구는 자기 모듈의 `XxxErrorCode`에 추가한다. 응답 모양은 `GlobalExceptionHandler`가 맞춘다.
+5. **이미 합쳐진 SQL 파일은 고치지 않는다.** 테이블을 바꿀 때는 `V2__설명.sql`처럼 새 파일을 만들고 엔티티도 함께 고친다. 둘이 다르면 서버가 켜지지 않는다. 번호가 겹치지 않게 만들기 전에 팀에 알린다.
+
+#### 새 기능 만드는 순서
+
+기능 하나를 서버부터 화면까지 한 사람이나 한 짝이 끝까지 만들고 레포마다 PR 하나로 올린다. `project`를 그대로 따라 하면 된다.
+
+1. `dto`에 요청과 응답을 명세서와 같은 이름으로 만든다. 입력 확인은 `@NotBlank` 같은 표시로 한다.
+2. `repository`, `service`, `controller`를 만든다. 나는 `@CurrentUser User me`로 받는다.
+3. 로그인하지 않아도 되는 주소일 때만 `SecurityConfig`를 고친다. 기본은 모두 로그인이 필요하다. 지금은 `.env`의 `DEV_USER=true` 때문에 개발용 회원으로 통과한다.
+4. `PullKeeperFlowTest`처럼 실제 DB로 테스트를 쓴다.
+5. 화면은 PullKeeper_FE의 `features/모듈`에 `xxxApi.ts`(타입과 훅)와 화면 파일을 만들고 `main.tsx`에 주소를 넣는다.
+
+### 올리기 전에 확인
+
+```powershell
+cd backend
+.\mvnw.cmd -pl app test
+```
+
+테스트는 임시 MySQL을 따로 켜므로 Docker가 켜져 있어야 한다. 개발용 데이터는 건드리지 않는다.
+
+### 구조 파악 엔진
+
+엔진은 한 번 빌드해 두면 서버가 알아서 실행한다. 첫 빌드 때만 크로미움도 받는다.
+
+```powershell
+cd backend
+.\mvnw.cmd -pl crawler package
+java -cp crawler/target/crawler.jar com.microsoft.playwright.CLI install chromium
+```
+
+그다음 서버를 켜고 Swagger에서 `CRAWL-001`을 부르면 시작하고, `CRAWL-003`으로 진행 상황을 본다. 화면은 아직 없다.
+
+- **실행할 수 있는 웹:** `.env`의 `RUNNABLE_HOSTS`에 적은 호스트만 된다. 허락받은 실습용 웹만 넣는다.
+- **순서:** 한 번에 하나만 돌고 나머지는 대기한다 (`CrawlWorker`).
+- **중단:** 90분이 넘거나, 크롤 중에 10분 동안 기록이 없으면 엔진과 크로미움을 끄고 실패로 표시한다 (`CrawlEngine`). 시간은 `application.yaml`에서 바꾼다.
+- **결과:** 사용자 폴더의 `pullkeeper-results`에 실행마다 폴더가 생긴다. 토큰이 그대로 들어 있으니 팀 밖으로 보내지 않는다. 비밀번호가 든 `config.json`은 실행이 끝나면 지운다.
+
+**남은 일**
+
+1. 결과 저장: `view/service/CrawlResultSaver`가 비어 있다. 채우기 전에는 완료로 끝나도 DB에 화면과 API가 없고 API 시각화 탭도 열리지 않는다.
+2. 구조 파악 화면: PullKeeper_FE의 `features/crawl/CrawlPage.tsx`.
+3. 막은 주소(`blockedHosts`)는 엔진이 아직 기록하지 않아 늘 빈 목록이다.
+
+**안전 모드도 대상 웹의 데이터를 바꿀 수 있다.** 작은 확인용 웹에서 안전 모드로 돌렸을 때, 버튼과 폼을 누르면서 나간 POST와 PUT 요청이 막히지 않았다. DELETE는 막혔다. 엔진에 막는 설정이 없어서이고 3.4.5에서 만들어야 한다. 그 전에는 데이터가 바뀌어도 되는 웹에만 실행한다.
+
+**알려진 문제:** PushMe가 아닌 웹에서는 오류 없이 크롤이 멈출 수 있다. Juice Shop에서 나타났다. 응답 본문을 읽을 때 제한 시간이 없어서 생긴 것으로 보인다.
+고친 코드가 있지만 컴파일만 확인했고 돌려 보지 않아 여기에는 넣지 않았다. 프로젝트 공유 폴더의 `handoff/자바엔진_멈춤수정_미검증`에 있다. 2.4 담당자가 적용한 뒤 PushMe의 API 101개가 그대로 나오는지, Juice Shop이 끝까지 도는지 확인한다.
+그때까지는 서버가 멈춘 엔진을 끄고 실패로 표시한다.
+
+### 레포에 올리지 않는 것
+
+`.env`, 엔진의 `config.json`, 실행 결과(`out`, `runs`, `results`), 테스트 계정, 대상 사이트의 토큰이나 화면 사진. `.gitignore`에 넣어 두었지만 올리기 전에 `git status`로 한 번 더 본다.
+
+### 가정
+
+문서에 없어서 정해 둔 것이다. 팀에서 다르게 정하면 바꾼다.
+
+| 항목 | 정한 값 |
+|---|---|
+| 이름 | 와이어프레임에 있는 PullKeeper. 자바 패키지는 `com.pullkeeper` |
+| 버전 | Java 17, Spring Boot 4.0, MySQL 8.0, Redis 7, Maven, React 19, Vite, Tailwind 4 |
+| 구조 파악 엔진 | 자바판. 자바로 확정한다는 결정은 아직 없다 |
+| 테이블 변경 | Flyway |
+| API 문서 | Swagger. `.env`에서 켠 로컬에서만 열린다 |
+| 다른 테이블 참조 | 엔티티끼리 잇지 않고 번호(Long)로만 가리킨다. DB에는 외래 키가 있다 |
+| 엔진이 멈췄다고 보는 기준 | 크롤 단계에서 10분 동안 기록이 없을 때. 다른 단계는 90분 상한만 본다 |
+| 글자 비교 | DB가 대소문자를 구분한다 (`utf8mb4_0900_as_cs`) |
+| 대상 계정 비밀번호 | 최대 120자 |
+| 포트 | MySQL 3307, Redis 16379, 서버 8090, 화면 5174 |
+| 로그인 전 임시 회원 | `DEV_USER=true`면 모든 요청을 개발용 회원이 보낸 것으로 본다. 기본은 꺼짐. 서버는 내 컴퓨터에서만 열린다 |
+| 브랜치 | `main`에서 `feat/2.4.1-start-crawl`처럼 나누고 하루나 이틀 안에 합친다 |
+| PR | 제목은 `[2.4.1] 구조 파악 시작`. 한 명이 확인하고 파트장이 합친다 |
+| 화면 색 | 와이어프레임을 보고 어림한 값. PullKeeper_FE의 `index.css`에서 한 번에 바꾼다 |
+
+### ERD에 더 필요한 것 (제안)
+
+아래 테이블이 없어 엔티티를 만들지 않았다. 칸은 기획이 정해진 뒤에 확정한다.
+
+| 모듈 | 필요한 테이블 | 담을 것의 예 |
+|---|---|---|
+| 자동 진단 | 진단 실행, 진단 결과 | 프로젝트, 진단 항목, 대상 API, 판정, 심각도, 근거 요청과 응답 |
+| 증적 관리 | 증적 | 프로젝트, 어느 진단에서 나왔는지, 종류, 파일 위치, 설명, 만든 사람과 시각 |
+| 보고서 생성 | 보고서, 보고서에 넣은 증적 | 프로젝트, 제목, 상태, 파일 위치, 만든 사람과 시각 |

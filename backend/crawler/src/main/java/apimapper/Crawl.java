@@ -1,0 +1,946 @@
+package apimapper;
+
+import apimapper.Model.*;
+import com.google.gson.JsonObject;
+import com.microsoft.playwright.*;
+import com.microsoft.playwright.options.*;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.*;
+import java.util.function.Supplier;
+import java.util.regex.*;
+import java.util.stream.Collectors;
+import static apimapper.Util.*;
+
+/**
+ * 3단계: 권한 하나의 브라우저 크롤. 화면 방문, 클릭, 폼 입력으로 API 를 유발하고 요청과 응답을 기록한다.
+ * 계정마다 스레드 하나, 브라우저 하나를 쓴다 (이 객체는 한 스레드 안에서만 쓴다).
+ */
+class Crawl {
+    static final String CLICKABLE = "button, [role=button], [role=tab], [role=menuitem], [role=option], [role=switch], summary, [onclick], a[href=\"#\"], a:not([href]), li[tabindex], div[tabindex=\"0\"]";
+    static final String ROWLIKE = "tr, li, [role=row], [role=listitem], article, [class*=card], [class*=item], [class*=row]";
+
+    static final class State {
+        String page, action = "load"; final List<Write> writes = new ArrayList<>();
+        int retries, reqCount, pageWrites, held, heldDelete;
+        boolean hold, dryRun, allowDanger, inDialog, sawDisabled, needReset, filesStaged;
+        String pwCurrent = "", pwNext = ""; Runnable onPasswordChanged; final Set<String> pwPages = new LinkedHashSet<>();
+    }
+
+    final Cfg cfg; final Cfg.Role role; final List<Exchange> sink; final State state = new State();
+    BrowserContext context; Page page;
+    static final java.util.concurrent.atomic.AtomicInteger BLOCKED = new java.util.concurrent.atomic.AtomicInteger();
+
+    Crawl(Cfg cfg, Cfg.Role role, List<Exchange> sink) { this.cfg = cfg; this.role = role; this.sink = sink; }
+
+    // ---------- 버튼 분류 ----------
+    static boolean any(List<String> words, String t) { return words.stream().anyMatch(k -> t.contains(k.toLowerCase(Locale.ROOT))); }
+    static String low(String t) { return t == null ? "" : t.toLowerCase(Locale.ROOT); }
+    boolean denied(String t) { String l = low(t); return any(cfg.crawl.denyKeywords, l) || !l.isEmpty() && cfg.learnedDanger.contains(l); }
+    boolean hardDenied(String t) { return any(cfg.crawl.hardDenyKeywords, low(t)); }
+    boolean danger(String t) { return denied(t) || hardDenied(t); }
+    boolean selfDestroy(String t) { return any(cfg.crawl.selfDestroyKeywords, low(t)); }
+    /** 누르면 대상이 '소비'되는 상태 변경 버튼 (수락, 거절, 반려, 마감, 승인) */
+    boolean consume(String t) { String l = low(t).trim(); return l.length() <= 20 && any(cfg.crawl.consumeKeywords, l); }
+    /** 하위 메뉴를 여는 항목은 누르면 메뉴만 펼쳐지므로 문구에 위험 단어가 있어도 위험이 아니다 */
+    boolean dangerItem(Item it) { return !it.popup && danger(it.text); }
+    boolean deniedUrl(String u) { return cfg.crawl.denyUrlPatterns.stream().anyMatch(u::contains); }
+
+    static String classOf(String sig) {
+        return sig.replaceFirst("#\\d+\\z", "").replaceAll("\\s*\\(수정\\)", "").replaceAll("apimapper(-test| 테스트 항목 ?\\d*| 자동 입력 본문[^|]*)", "§").replaceAll("\\d+", "#");
+    }
+    static String kindOf(String sig, String ctx, boolean inHeader) { return classOf(sig) + (ctx != null && !ctx.isEmpty() && !inHeader ? "@" + classOf(ctx) : ""); }
+    static String kindOf(Item it) { return kindOf(it.sig, it.ctx, it.inHeader); }
+    static String apiKey(String method, String url) { return method + " " + templatePath(U.of(url).pathname); }
+
+    static final Pattern HASH_ROUTE = Pattern.compile("^#!?/");
+    static String pageKey(String url) {
+        U u = U.of(url);
+        List<String[]> ps = new ArrayList<>(u.params()); ps.sort((a, b) -> lc(a[0], b[0]));
+        // ?tab=password 처럼 짧은 영문 단어 값은 다른 화면으로 본다
+        String q = ps.stream().map(p -> p[1].matches("[A-Za-z_-]{2,16}") && !p[0].toLowerCase(Locale.ROOT).matches("q|query|keyword|search|sort|order") ? p[0] + "=" + p[1] : p[0]).collect(Collectors.joining("&"));
+        String h = has(HASH_ROUTE, u.hash) ? "#" + templatePath(u.hash.replaceFirst("^#!?", "").split("\\?", 2)[0]) : "";
+        return templatePath(u.pathname) + (q.isEmpty() ? "" : "?" + q) + h;
+    }
+
+    // ---------- 화면 읽기 ----------
+    /** 화면을 새로 연다. 해시 라우팅 앱에서 # 뒤만 다르면 문서가 다시 로드되지 않으므로 새로고침까지 한다 */
+    static Response openFresh(Page page, String url, int timeout) {
+        boolean same = url.contains("#") && page.url().split("#", 2)[0].equals(url.split("#", 2)[0]);
+        Response r = open(page, url, timeout);
+        return same ? or(() -> page.reload(new Page.ReloadOptions().setWaitUntil(WaitUntilState.DOMCONTENTLOADED).setTimeout(timeout)), null) : r;
+    }
+    String domSig() { return or(() -> (String) page.evaluate(js("domSignature")), "x"); }
+    int popupLayers() { return or(() -> ((Number) page.evaluate(js("popupLayers"))).intValue(), 0); }
+    void expandDialog() { if (or(() -> ((Number) page.evaluate(js("expandDialog"))).intValue(), 0) > 0) settle(page, 800); }
+    List<Item> marks() {
+        return or(() -> {
+            List<Item> out = new ArrayList<>();
+            for (Object o : (List<?>) page.evaluate(js("markClickables"), CLICKABLE)) {
+                Map<?, ?> m = (Map<?, ?>) o; Item i = new Item();
+                i.sig = (String) m.get("sig"); i.text = (String) m.get("text"); i.ctx = (String) m.get("ctx"); i.type = (String) m.get("type"); i.tpl = (String) m.get("tpl");
+                i.inHeader = truthy(m.get("inHeader")); i.hasInner = truthy(m.get("hasInner")); i.inForm = truthy(m.get("inForm")); i.popup = truthy(m.get("popup"));
+                i.y = ((Number) m.get("y")).doubleValue(); i.tplN = ((Number) m.get("tplN")).intValue();
+                out.add(i);
+            }
+            return out;
+        }, new ArrayList<>());
+    }
+    Set<String> sigs() { return marks().stream().map(i -> i.sig).collect(Collectors.toCollection(LinkedHashSet::new)); }
+    Locator el(String sig) { return page.locator(am(sig)).first(); }
+    Locator topDialog() { return topDialog(page); }
+    /** 맨 위 모달: aria-modal 을 먼저, 없을 때만 role=dialog. 겹치면 마지막 것 */
+    static Locator topDialog(Page page) {
+        Locator m = page.locator("[aria-modal=true]:visible, .modal:visible");
+        return cnt(m) > 0 ? m.last() : page.locator("[role=dialog]:visible").last();
+    }
+    static Item find(List<Item> items, String sig) {
+        for (Item i : items) if (i.sig.equals(sig)) return i;
+        String c = classOf(sig);
+        for (Item i : items) if (classOf(i.sig).equals(c)) return i;
+        return null;
+    }
+    boolean isDialogOpen() { return cnt(topDialog()) > 0; }
+    void press(String key) { ok(() -> page.keyboard().press(key)); }
+
+    static Locator.ClickOptions co(double timeout) { return new Locator.ClickOptions().setTimeout(timeout); }
+    /** 요소 클릭: 안에 다른 클릭 요소가 있으면 자기 자신이 맞는 점을 찾아 누르고, 겹친 배경이 막으면 닫고 한 번 더 누른다 */
+    static boolean clickEl(Locator loc, boolean hasInner, double timeout) {
+        double[] pt = hasInner ? new double[]{4, 4} : null;
+        if (hasInner) {
+            Map<?, ?> m = or(() -> (Map<?, ?>) loc.evaluate(js("ownPoint")), null);
+            if (m != null) pt = new double[]{((Number) m.get("x")).doubleValue(), ((Number) m.get("y")).doubleValue()};
+        }
+        final double[] at = pt;
+        java.util.function.DoubleFunction<Locator.ClickOptions> opt = t -> { var o = co(t); if (at != null) o.setPosition(at[0], at[1]); return o; };
+        if (DEBUG) log("[debug]   pre-click " + or(() -> (String) loc.evaluate(js("hitDebug")), "eval-fail"));
+        try { loc.click(opt.apply(timeout)); return true; } catch (RuntimeException e) {
+            String msg = String.valueOf(e.getMessage());
+            if (DEBUG) log("[debug]   click error: " + cut(msg.replaceAll("\\s+", " "), 200));
+            if (!has(rx("intercepts pointer events|Timeout"), msg)) return false;
+            Page page = loc.page();
+            if (cnt(loc) == 0) return false;
+            ok(() -> page.keyboard().press("Escape"));
+            sleep(page, 350);
+            if (!ok(() -> loc.click(opt.apply(800).setTrial(true)))) {
+                Locator bd = page.locator("[class*=backdrop]:visible, [class*=Backdrop]:visible");
+                for (int i = Math.min(cnt(bd), 3) - 1; i >= 0; i--) { int k = i; ok(() -> bd.nth(k).click(co(800).setPosition(2, 2).setForce(true))); }
+                sleep(page, 350);
+            }
+            BLOCKED.incrementAndGet();
+            return ok(() -> loc.click(opt.apply(1500)));
+        }
+    }
+    boolean click(Item it, double timeout) { return clickEl(el(it.sig), it.hasInner, timeout); }
+
+    @SuppressWarnings("unchecked")
+    List<String> links() {
+        List<String> h = or(() -> (List<String>) page.evaluate(js("collectLinks")), List.of());
+        return h.stream().filter(x -> x.startsWith("http") && inScope(x, cfg.scope) && !isAsset(x) && !deniedUrl(x)).toList();
+    }
+    static String formSig(Locator l) { return or(() -> (String) l.evaluate(js("formSig")), "x"); }
+
+    /** 화면을 열자마자 떠 있는 안내 창은 뒤의 클릭을 막으므로 먼저 닫는다 */
+    void dismissGreeting() {
+        for (int i = 0; i < 3; i++) {
+            Locator dlg = topDialog();
+            if (cnt(dlg) == 0 || cnt(dlg.locator("input:visible, textarea:visible")) > 0) return;
+            if (!or(() -> (Boolean) dlg.evaluate("(e) => e.getAttribute('aria-modal') === 'true' || !!document.querySelector('[class*=backdrop]')"), false)) return;
+            Locator bs = dlg.locator("button:visible, [role=button]:visible"), hit = null;
+            for (int k = 0; k < Math.min(cnt(bs), 6) && hit == null; k++) {
+                Locator b = bs.nth(k);
+                String t = or(() -> (String) b.evaluate("(e) => `${e.innerText || ''} ${e.getAttribute('aria-label') || ''}`"), "");
+                if (has(cfg.CANCEL, t) || t.matches("(?i)\\s*[x×✕]\\s*")) hit = b;
+            }
+            final Locator h = hit;
+            if (h != null) ok(() -> h.click(co(1500))); else press("Escape");
+            sleep(page, 500);
+        }
+    }
+
+    // ---------- 폼 채우기 ----------
+    static final byte[] PNG = Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
+    static final byte[] PDF = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj 3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n".getBytes(StandardCharsets.UTF_8);
+    static FilePayload sampleFile(String accept, String base) {
+        String a = low(accept);
+        if (has(Pattern.compile("image|\\.png|\\.jpe?g"), a)) return new FilePayload(base + ".png", "image/png", PNG);
+        if (!a.isEmpty() && !has(Pattern.compile("\\.txt|text/plain|\\*"), a) && a.contains("pdf")) return new FilePayload(base + ".pdf", "application/pdf", PDF);
+        // 내용을 매번 다르게 (같은 파일을 중복으로 거절하는 서버 대응)
+        return new FilePayload(base + ".txt", "text/plain", ("apimapper poc test file " + System.currentTimeMillis() + " " + Long.toString(new Random().nextLong() >>> 12, 36) + "\n").getBytes(StandardCharsets.UTF_8));
+    }
+    /** variant: 0 = 기본값, 1 = 재시도용 값(더 길게, 칸마다 날짜와 시간을 늘려 시작 < 종료 검증 통과), 2 = 큰 수 */
+    String dummy(String type, String tag, int variant, int idx) {
+        boolean area = tag.equals("textarea");
+        if (variant == 0) return switch (type) {
+            case "email" -> cfg.crawl.dummyEmail; case "number" -> "1"; case "tel" -> "01000000000"; case "url" -> "https://example.com"; case "date" -> "2026-12-25";
+            case "datetime-local" -> "2026-12-25T10:00"; case "time" -> "10:00"; case "month" -> "2026-12"; case "search" -> "test";
+            default -> area ? "apimapper 자동 입력 본문" : "apimapper-test"; };
+        String day = String.format("%02d", 15 + Math.min(idx, 10)), hour = String.format("%02d", 9 + Math.min(idx, 12));
+        return switch (type) {
+            case "email" -> cfg.crawl.dummyEmail; case "number" -> variant == 2 ? "100" : String.valueOf(3 + idx); case "tel" -> "010-1234-5678"; case "url" -> "https://example.com/apimapper";
+            case "date" -> "2027-01-" + day; case "datetime-local" -> "2027-01-15T" + hour + ":00"; case "time" -> hour + ":00"; case "month" -> "2027-01"; case "search" -> "apimapper";
+            default -> area ? "apimapper 자동 입력 본문입니다. 재시도 값으로 충분히 길게 작성합니다." : "apimapper 테스트 항목 " + (idx + 1); };
+    }
+    /** 입력칸이 스스로 밝힌 제약(min, max, maxlength)과 뜻(카드 번호, 자릿수 코드)에 맞춘다 */
+    static String fit(Locator el, String type, String hint, String value) {
+        Map<?, ?> c = or(() -> (Map<?, ?>) el.evaluate(js("fitValue")), Map.of());
+        int ml = c.get("ml") instanceof Number n ? n.intValue() : -1;
+        if (has(Pattern.compile("card ?(number|no)|카드 ?번호"), hint)) value = "4111111111111111"; // 결제사가 공개한 시험용 번호
+        else if (ml >= 4 && ml <= 8 && has(Pattern.compile("digit|code|token|otp|pin|인증|코드|자리"), hint)) value = "12345678".substring(0, ml);
+        if (type.equals("number")) {
+            Double v = num(value), mn = num(c.get("min")), mx = num(c.get("max"));
+            if (mn != null && v != null && v < mn) { value = (String) c.get("min"); v = mn; }
+            if (mx != null && v != null && v > mx) value = (String) c.get("max");
+        } else if (ml > 0 && value.length() > ml) value = value.substring(0, ml);
+        return value;
+    }
+    private static Double num(Object o) { try { return o == null || o.toString().isBlank() ? null : Double.valueOf(o.toString().trim()); } catch (NumberFormatException e) { return null; } }
+
+    /** 보이는 폼 + <form> 없이 만든 입력 묶음 */
+    Locator forms() {
+        ok(() -> page.evaluate(js("formLocator"), List.of(cfg.SUBMIT.pattern(), "i")));
+        return page.locator("form:visible, [data-am-vform]:visible");
+    }
+    /** ARIA 콤보박스(커스텀 선택 상자): 눌러서 목록을 열고 옵션 하나를 고른다 */
+    static int fillCombos(Locator scope, Page pg, int variant) {
+        Locator cs = scope.locator("[role=combobox]:visible:not(input):not(select)");
+        int n = Math.min(cnt(cs), 6);
+        for (int i = 0; i < n; i++) {
+            Locator cb = cs.nth(i);
+            try {
+                if ("true".equals(cb.getAttribute("aria-disabled"))) continue;
+                cb.click(co(1500)); sleep(pg, 400);
+                Locator os = pg.locator("[role=listbox]:visible [role=option]:visible:not([aria-disabled=true])");
+                int on = cnt(os);
+                if (on > 0) os.nth(variant > 0 ? on - 1 : 0).click(co(1500)); else ok(() -> pg.keyboard().press("Escape"));
+                sleep(pg, 250);
+            } catch (RuntimeException e) { ok(() -> pg.keyboard().press("Escape")); }
+        }
+        return n;
+    }
+    static Locator.FillOptions fo(double t) { return new Locator.FillOptions().setTimeout(t); }
+    static final Pattern EMAIL_HINT = Pattern.compile("e-?mail|이메일|받는 ?사람|수신자|초대"), FIND_HINT = Pattern.compile("찾기|검색|search|filter|find"), EDIT_HINT = Pattern.compile("제목|title|이름|name|설명|desc|본문|내용|comment|댓글");
+
+    int fillInputs(Locator scope, int variant) {
+        Locator inputs = scope.locator("input:visible, textarea:visible, select:visible, [contenteditable=true]:visible");
+        int n = Math.min(inputs.count(), 25), pwIdx = 0;
+        Set<String> radios = new HashSet<>();
+        // 선택지가 이미 보이는 모달의 '이름으로 찾기' 칸은 비워 둔다
+        boolean choices = cnt(scope.locator("input[type=checkbox]:visible, [role=option]:visible, [role=checkbox]:visible")) > 0;
+        var ck = new Locator.CheckOptions().setTimeout(1000);
+        for (int i = 0; i < n; i++) {
+            Locator el = inputs.nth(i);
+            try {
+                String tag = (String) el.evaluate("(e) => (e.isContentEditable && !/^(INPUT|TEXTAREA)$/.test(e.tagName) ? 'editable' : e.tagName.toLowerCase())");
+                String t0 = el.getAttribute("type"), type = t0 == null || t0.isEmpty() ? "text" : t0.toLowerCase(Locale.ROOT);
+                if (el.isDisabled() || el.getAttribute("readonly") != null) continue;
+                if (tag.equals("select")) { int on = el.locator("option").count(); if (on > 1) el.selectOption(new SelectOption().setIndex(variant > 0 ? on - 1 : 1)); continue; }
+                if (Set.of("hidden", "submit", "button", "reset", "image", "file").contains(type)) continue;
+                if (type.equals("checkbox")) { if (variant > 0 || el.getAttribute("required") != null) el.check(ck); continue; }
+                if (type.equals("radio")) { // 그룹마다 한 번. 재시도에서는 지금 선택 안 된 값을 고른다
+                    String g = el.getAttribute("name"); if (g == null || g.isEmpty()) g = "_r" + i;
+                    if (radios.contains(g)) continue;
+                    if (variant > 0) { if (!el.isChecked()) { el.check(ck); radios.add(g); } continue; }
+                    if (el.getAttribute("required") != null) { el.check(ck); radios.add(g); }
+                    continue;
+                }
+                if (type.equals("password")) { el.fill(pwIdx++ == 0 ? state.pwCurrent : state.pwNext, fo(1500)); continue; } // 일회용 계정만: 첫 칸 = 현재, 나머지 = 새 비밀번호
+                if (tag.equals("editable")) { int k = i; ok(() -> el.fill(dummy("text", "textarea", variant, k), fo(1500))); continue; }
+                String hint = or(() -> (String) el.evaluate(js("hint")), "");
+                if (type.equals("email") || has(EMAIL_HINT, hint)) { // 이메일 칩 입력: Enter 로 추가. 제출할 때마다 다른 계정 이메일을 돌려 쓴다
+                    List<String> em = cfg.crawl.dummyEmails;
+                    String v = variant == 0 ? em.get(Math.floorMod(cfg.emailTurn.getAndIncrement(), em.size())) : em.get(Math.min(variant, em.size() - 1));
+                    if (variant == 0 && !el.inputValue().isEmpty()) continue;
+                    el.fill(v, fo(1500)); ok(() -> el.press("Enter")); sleep(page, 1200);
+                    continue;
+                }
+                if (choices && (type.equals("search") || has(FIND_HINT, hint))) continue;
+                String cur = el.inputValue();
+                if (variant == 0 && !cur.isEmpty()) { // 수정 폼은 그대로 두면 '변경 없음'이 되므로 뒤에 표시를 붙여 실제로 바꾼다
+                    if ((tag.equals("textarea") || has(EDIT_HINT, hint)) && cur.length() < 300 && !cur.endsWith(" (수정)")) el.fill(cur + " (수정)", fo(1500));
+                    continue;
+                }
+                el.fill(fit(el, type, hint, dummy(type, tag, variant, i)), fo(1500));
+            } catch (RuntimeException e) { /* 입력 불가 요소는 넘어간다 */ }
+        }
+        return n + fillCombos(scope, page, variant);
+    }
+    /** 숨은 파일 입력칸까지 찾아 샘플 파일을 넣는다 */
+    int fillFiles(Locator scope) {
+        Locator fs = scope.locator("input[type=file]");
+        int n = Math.min(fs.count(), 5);
+        for (int i = 0; i < n; i++) {
+            Locator f = fs.nth(i);
+            try {
+                String a = f.getAttribute("accept"); if (a == null) a = "";
+                if (a.isEmpty() && or(() -> (Boolean) f.evaluate(js("fileIsImage")), false)) a = "image/*";
+                var o = new Locator.SetInputFilesOptions().setTimeout(2000);
+                if (f.getAttribute("multiple") != null) f.setInputFiles(new FilePayload[]{sampleFile(a, "apimapper-test"), sampleFile(a, "apimapper-test-2")}, o); else f.setInputFiles(sampleFile(a, "apimapper-test"), o);
+            } catch (RuntimeException e) { /* */ }
+        }
+        return n;
+    }
+    private boolean clickSubmit(Locator scope, int n, Locator inputs) {
+        Locator bs = scope.locator("button:visible, input[type=submit]:visible");
+        for (int i = bs.count() - 1; i >= 0; i--) {
+            Locator b = bs.nth(i);
+            String text = or(b::innerText, "");
+            if (text.isEmpty()) text = or(() -> b.getAttribute("value"), "");
+            text = text.trim();
+            String type = or(() -> b.getAttribute("type"), "");
+            if (!state.allowDanger && (denied(text) || hardDenied(text) && !cfg.crawl.allowPasswordForms)) continue;
+            if (type.equals("submit") || has(cfg.SUBMIT, text) || !has(cfg.CANCEL, text) && !or(() -> b.getAttribute("data-am-off"), "").isEmpty() || state.allowDanger && (danger(text) || consume(text))) {
+                if (or(b::isDisabled, false)) { state.sawDisabled = true; continue; } // 꺼진 버튼은 표시만 하고 재시도에서 다른 값으로 채운다
+                state.action = "submit:" + (text.isEmpty() ? type : text);
+                ok(() -> b.click(co(2000)));
+                settle(page);
+                return true;
+            }
+        }
+        if (n == 0) return false;
+        if (state.sawDisabled) { state.sawDisabled = false; return true; }
+        state.action = "submit:enter";
+        ok(() -> inputs.nth(n - 1).press("Enter"));
+        settle(page);
+        return true;
+    }
+    boolean fillDialog(Locator d) { state.inDialog = true; try { return fillAndSubmit(d); } finally { state.inDialog = false; } }
+    boolean fillAndSubmit(Locator scope) {
+        if (!cfg.crawl.submitForms) return false;
+        boolean hasPw = cnt(scope.locator("input[type=password]")) > 0;
+        if (hasPw && !cfg.crawl.allowPasswordForms) { state.pwPages.add(page.url()); return false; } // 비밀번호 폼은 일회용 계정에서만
+        ok(() -> scope.evaluate(js("markOff"))); // 채우기 전에 꺼져 있던 버튼 표시 → 채운 뒤 켜지면 그 폼의 제출 버튼
+        int files = fillFiles(scope), n = fillInputs(scope, 0);
+        if (n == 0 && files == 0) { // 입력칸 없는 확인 모달은 취소나 닫기가 아닌 마지막 버튼을 누른다
+            if (!state.inDialog) return false;
+            Locator bs = scope.locator("button:visible");
+            for (int i = bs.count() - 1; i >= 0; i--) {
+                Locator b = bs.nth(i); String t = or(b::innerText, "").trim();
+                if (t.isEmpty() || has(cfg.CANCEL, t) || !state.allowDanger && (denied(t) || hardDenied(t) && !cfg.crawl.allowPasswordForms)) continue;
+                state.action = "confirm:" + t;
+                ok(() -> b.click(co(2000)));
+                settle(page);
+                return true;
+            }
+            return false;
+        }
+        if (state.inDialog && n > 0) { // 검색어를 넣으면 결과 목록이 뜨는 모달: 첫 결과를 골라야 확인 버튼이 켜진다
+            sleep(page, 700);
+            Locator opt = scope.locator("[role=option]:visible, [role=listbox] li:visible, [class*=result] li:visible, [class*=suggest] li:visible, [class*=search] li:visible, [class*=dropdown] li:visible, ul li:visible:has-text(\"@\")").first();
+            if (cnt(opt) > 0) { ok(() -> opt.click(co(1500))); settle(page, 1200); }
+            Locator cb = scope.locator("input[type=checkbox]:visible:not(:checked)").first();
+            if (cnt(scope.locator("input[type=checkbox]:checked")) == 0 && cnt(cb) > 0) ok(() -> cb.check(new Locator.CheckOptions().setTimeout(1000)));
+        }
+        Locator inputs = scope.locator("input:visible, textarea:visible, select:visible");
+        int mark = state.writes.size(), rq0 = state.reqCount;
+        String pwBefore = state.pwNext;
+        boolean sent = clickSubmit(scope, n, inputs);
+        List<Write> ws = new ArrayList<>(state.writes.subList(mark, state.writes.size()));
+        if (hasPw && ws.stream().anyMatch(w -> w.status < 300) && Objects.equals(state.pwNext, pwBefore) && state.onPasswordChanged != null) state.onPasswordChanged.run();
+        // 4xx(검증 실패)로 끝났거나 아무 요청도 안 나갔으면 다른 값으로 한 번 더
+        boolean failed = ws.stream().anyMatch(w -> w.status >= 400 && w.status < 500 && w.status != 401 && w.status != 403);
+        boolean silent = sent && state.reqCount == rq0 && cnt(scope) > 0;
+        if ((failed || silent) && !hasPw && cnt(scope) > 0) {
+            state.retries++;
+            fillInputs(scope, 1);
+            String tag = state.action; int rq = state.reqCount;
+            clickSubmit(scope, n, inputs);
+            if (state.reqCount == rq && cnt(scope.locator("input[type=number]:visible")) > 0) { fillInputs(scope, 2); clickSubmit(scope, n, inputs); }
+            state.action = tag + " (재시도)";
+        }
+        return sent;
+    }
+
+    // ---------- 요청 기록 ----------
+    static boolean apiLike(Request req, Response res, String prefix) {
+        String rt = req.resourceType();
+        if (rt.matches("xhr|fetch|eventsource|websocket")) return true;
+        if (rt.equals("document") && !READ.contains(req.method())) return true; // <form> 전송
+        try { if (prefix != null && !prefix.isEmpty() && U.of(req.url()).pathname.startsWith(prefix + "/")) return true; } catch (RuntimeException e) { /* */ }
+        String ct = res == null ? "" : low(res.headers().get("content-type"));
+        return !rt.equals("document") && (ct.contains("json") || ct.contains("xml")) && !isAsset(req.url());
+    }
+    /** 어느 화면의 어느 버튼에서 나온 요청인지는 '나가는 순간'의 동작으로 적는다 */
+    final Map<Request, String[]> stamps = new WeakHashMap<>();
+    void stamp() { context.onRequest(r -> stamps.put(r, new String[]{state.page, state.action})); }
+    Exchange exchange(Request req, Response res, String body) {
+        Exchange x = new Exchange();
+        String[] st = stamps.getOrDefault(req, new String[]{state.page, state.action});
+        x.role = role.name; x.page = st[0]; x.action = st[1]; x.method = req.method(); x.url = req.url(); x.resourceType = req.resourceType();
+        x.reqHeaders = new LinkedHashMap<>(or(req::allHeaders, req.headers())); x.postData = bodyOf(req); x.ts = System.currentTimeMillis();
+        if (res != null) {
+            x.status = res.status(); x.resHeaders = new LinkedHashMap<>(or(res::allHeaders, res.headers())); x.resBody = truncate(body, 20000);
+            String os = res.headers().get("x-apimapper-status"); if (os != null && os.matches("[1-9]\\d*")) x.status = Integer.parseInt(os);
+        }
+        return x;
+    }
+    static String bodyText(Response res) { return or(res::text, null); }
+
+    // ---------- 권한 하나 크롤 ----------
+    long t0; int count, depth, actions, relogins, hoverHits, shellSkips, fileHits, revisitTotal, dryRuns, learned;
+    final Deque<String> queue = new ArrayDeque<>(), seedQueue = new ArrayDeque<>();
+    final Set<String> visited = new LinkedHashSet<>(), clicked = new HashSet<>(), deferredSeen = new HashSet<>(), headerOwned = new HashSet<>(), dryDone = new HashSet<>(), hashSeeds = new HashSet<>();
+    final Map<String, Integer> classCount = new HashMap<>(), dryFails = new HashMap<>(), revisits = new HashMap<>();
+    final List<Deferred> deferred = new ArrayList<>();
+    final Map<String, String> screens = new LinkedHashMap<>(), openerUrl = new HashMap<>();
+    final Map<String, Set<String>> toggles = new HashMap<>(), headerReveals = new LinkedHashMap<>(), openers = new LinkedHashMap<>(), siblings = new HashMap<>();
+    final Map<String, int[]> headerReopen = new HashMap<>();
+    record Shared(String reqs, Set<String> pages) {}
+    final Map<String, Shared> sharedDlg = new HashMap<>();
+    static final class Menu { final String t; final Set<String> set, inner; Menu(String t, Set<String> s, Set<String> i) { this.t = t; set = s; inner = i; } }
+    Menu openHeader; List<String> trail = new ArrayList<>(); boolean deferConsume, hashRouting; String hashPrefix = "#", lastDoc, shellDoc; Set<String> hashBaseline, loginKeys; Auth.Result auth;
+
+    boolean outOfBudget() { return actions >= cfg.crawl.maxActionsPerRole || visited.size() - shellSkips >= cfg.crawl.maxPagesPerRole || System.currentTimeMillis() - t0 > cfg.crawl.maxMinutesPerRole * 60000; }
+    static void addTo(Map<String, Set<String>> m, String k, String v) { m.computeIfAbsent(k, x -> new LinkedHashSet<>()).add(v); }
+    static String squash(String t) { return t == null ? null : cut(t.replaceAll("\\s+", " "), 200000); }
+
+    static final Pattern AUTH_KEY = rx("token|session|sid|auth|jwt|bearer");
+    @SuppressWarnings("unchecked")
+    Set<String> authKeys() {
+        List<String> web = or(() -> (List<String>) page.evaluate(js("authKeys")), null);
+        if (web == null) return null;
+        Set<String> k = new LinkedHashSet<>();
+        or(context::cookies, List.<Cookie>of()).forEach(c -> k.add("C|" + c.name)); web.forEach(w -> k.add("W|" + w));
+        k.removeIf(x -> !has(AUTH_KEY, x));
+        return k;
+    }
+    boolean sessionLost() { // 로그인 때 있던 토큰류가 쿠키 쪽이든 저장소 쪽이든 하나도 안 남았으면 끊긴 것
+        if (loginKeys == null || loginKeys.isEmpty()) return false;
+        Set<String> now = authKeys();
+        if (now == null) return false;
+        for (String t : List.of("C|", "W|")) { List<String> h = loginKeys.stream().filter(k -> k.startsWith(t)).toList(); if (!h.isEmpty() && h.stream().noneMatch(now::contains)) return true; }
+        return false;
+    }
+
+    private void onFinished(Request req) {
+        try {
+            String url = req.url(), m = req.method();
+            if (!inScope(url, cfg.scope) || isAsset(url)) return;
+            Response res = req.response();
+            if (res == null || !apiLike(req, res, cfg.apiPrefix)) return;
+            String body = bodyText(res);
+            count++;
+            boolean noise = isPolling(url); int st = res.status();
+            if (!noise) state.reqCount++;
+            if (cfg.store != null) ok(() -> { cfg.store.learnPath(U.of(url).pathname); if (st < 400 && body != null) cfg.store.learnJson(body); });
+            if (!m.equals("GET") && !noise) state.writes.add(new Write(m, url, st));
+            // 새 비밀번호를 실어 보낸 요청이 성공하면 바로 바꿔 기억한다
+            if (!state.pwNext.isEmpty() && !m.equals("GET") && st < 300 && or(req::postData, "").contains(state.pwNext) && !has(rx("login|signin"), url) && state.onPasswordChanged != null) state.onPasswordChanged.run();
+            if (!READ.contains(m) && st < 400 && !noise && !has(cfg.exemptRx, U.of(url).pathname)) state.pageWrites++;
+            sink.add(exchange(req, res, body));
+        } catch (RuntimeException e) { /* 페이지가 닫힌 뒤 도착한 응답 */ }
+    }
+    /** 쓰기 요청 보류: 위험 버튼 모의 실행 중에는 GET 이 아닌 요청 전부, 크롤 중에는 DELETE 를 항상. 기록만 하고 서버로 보내지 않는다 */
+    private void onRoute(Route route) {
+        Request req = route.request(); String m = req.method(), url = req.url(), pn = or(() -> U.of(url).pathname, "");
+        if (!READ.contains(m) && !has(cfg.exemptRx, pn) && (state.hold || cfg.crawl.holdDeletes && m.equals("DELETE"))) {
+            state.held++; count++; state.reqCount++;
+            if (m.equals("DELETE")) state.heldDelete++;
+            if (cfg.store != null) ok(() -> cfg.store.learnPath(pn));
+            Exchange x = exchangeHeld(req); sink.add(x);
+            ok(() -> route.abort("aborted"));
+            return;
+        }
+        ok(route::fallback);
+    }
+    private Exchange exchangeHeld(Request req) {
+        Exchange x = new Exchange();
+        x.role = role.name; x.page = state.page; x.action = state.action; x.method = req.method(); x.url = req.url(); x.resourceType = req.resourceType();
+        x.reqHeaders = new LinkedHashMap<>(or(req::allHeaders, req.headers())); x.postData = bodyOf(req); x.held = true; x.ts = System.currentTimeMillis();
+        return x;
+    }
+
+    Summary run(Browser browser, List<String> seeds) {
+        t0 = System.currentTimeMillis();
+        context = browser.newContext(ctxOpts(true));
+        scopeGuard(context, cfg);
+        context.setDefaultTimeout(5000);
+        Auth.Store as = new Auth.Store(); Auth.sniff(context, as, cfg);
+        if (role.disposable) {
+            state.pwCurrent = role.password; state.pwNext = role.password.replaceFirst("!?\\z", "") + "N1!";
+            state.onPasswordChanged = () -> {
+                role.password = state.pwNext; state.pwCurrent = role.password; state.pwNext = role.password.replaceFirst("N1!\\z", "") + "M2!";
+                log("[crawl:" + role.name + "] 비밀번호 변경 감지 → 이후 재로그인은 새 비밀번호 사용");
+            };
+        }
+        if (DEBUG) context.onRequest(r -> { if (!r.method().equals("GET") && !r.url().contains("socket.io")) log("[debug]   req " + r.method() + " " + cut(r.url(), 100)); });
+        stamp();
+        context.onRequestFinished(this::onFinished);
+        context.route((String u) -> inScope(u, cfg.scope) && !isAsset(u) && !isPolling(u), this::onRoute);
+
+        auth = Auth.login(context, cfg, role);
+        page = auth.page();
+        ok(() -> { // 패스키(WebAuthn) 화면: 가상 인증기를 붙여 등록과 로그인 창이 멈추지 않게 한다
+            CDPSession s = context.newCDPSession(page); s.send("WebAuthn.enable");
+            JsonObject o = new JsonObject(), a = new JsonObject();
+            o.addProperty("protocol", "ctap2"); o.addProperty("transport", "internal");
+            for (String k : List.of("hasResidentKey", "hasUserVerification", "isUserVerified", "automaticPresenceSimulation")) o.addProperty(k, true);
+            a.add("options", o); s.send("WebAuthn.addVirtualAuthenticator", a);
+        });
+        page.onDialog(d -> ok(state.dryRun ? d::accept : d::dismiss)); // confirm() 은 기본 취소, 요청이 보류되는 모의 실행 중에만 수락
+        Summary sum = new Summary(); sum.role = role.name;
+        if (!auth.ok()) { ok(context::close); sum.reason = auth.reason(); return sum; }
+        loginKeys = auth.anonymous() ? null : authKeys();
+
+        for (String u : cfg.crawl.startUrls) queue.add(U.of(u, cfg.target).href());
+        queue.add(page.url()); queue.add(cfg.target);
+        seedQueue.addAll(seeds);
+        deferConsume = !role.disposable && !cfg.crawl.consumeKeywords.isEmpty();
+        shellDoc = or(() -> squash(context.request().get(cfg.target).text()), null);
+
+        while ((!queue.isEmpty() || !seedQueue.isEmpty() || refill()) && !outOfBudget()) {
+            String url = !queue.isEmpty() ? queue.poll() : seedQueue.poll();
+            if (!inScope(url, cfg.scope) || deniedUrl(url)) continue;
+            String key = pageKey(url);
+            if (!visited.add(key)) continue;
+            visit(url, key);
+        }
+
+        sum.ok = true; sum.pagesVisited = new ArrayList<>(visited); sum.actions = actions; sum.apiCalls = count; sum.relogins = relogins; sum.deferred = deferred;
+        sum.pwPages = state.pwPages.stream().filter(u -> auth.loginUrl() == null || !pageKey(u).equals(pageKey(auth.loginUrl()))).toList();
+        sum.openers = new ArrayList<>();
+        openers.forEach((pk, set) -> {
+            Opener o = new Opener(); o.page = pk; o.url = openerUrl.get(pk); o.sigs = set.stream().filter(s -> s.startsWith("BUTTON|")).limit(3).toList();
+            o.alts = siblings.getOrDefault(pk, Set.of()).stream().filter(u -> !u.equals(o.url)).limit(3).toList();
+            if (o.url != null && !o.sigs.isEmpty()) sum.openers.add(o);
+        });
+        sum.retries = state.retries; sum.hoverHits = hoverHits; sum.shellSkips = shellSkips; sum.blockedFixes = BLOCKED.get(); sum.screens = screens; sum.fileHits = fileHits; sum.dryRuns = dryRuns; sum.learnedDanger = learned;
+        sum.revisits = revisitTotal; sum.held = state.held; sum.writes = state.writes.size(); sum.writeFails = (int) state.writes.stream().filter(w -> w.status >= 400).count();
+        sum.seconds = (int) Math.round((System.currentTimeMillis() - t0) / 1000.0);
+        log("[crawl:" + role.name + "] 완료: pages=" + visited.size() + ", actions=" + actions + ", api calls=" + count + ", " + sum.seconds + "s");
+        ok(context::close);
+        return sum;
+    }
+
+    /** 갈 화면이 바닥나면 지금까지 기억한 값(ID, 토큰)으로 파라미터 화면을 채워 다시 돈다 */
+    private boolean refill() {
+        if (depth >= cfg.crawl.scenarioDepth || cfg.store == null) return false;
+        depth++; int added = 0;
+        for (String r : cfg.paramRoutes) for (String p : ValueStore.fillRoute(r, cfg.store, 2)) {
+            String u = U.of(p, cfg.target).href();
+            if (!visited.contains(pageKey(u)) && !queue.contains(u)) { queue.add(u); added++; }
+        }
+        log("[crawl:" + role.name + "] 시나리오 깊이 " + depth + ": 기억한 값으로 파라미터 화면 " + added + "개 추가");
+        return added > 0;
+    }
+    /** 화면 상태 복원: 화면을 다시 불러오면 사라지는 편집 모드, 탭을 다시 누른다 */
+    private void restoreTrail() {
+        for (String sig : List.copyOf(trail)) {
+            Item f = find(marks(), sig);
+            Locator loc = el(f != null ? f.sig : sig);
+            if (cnt(loc) > 0 && or(loc::isVisible, false)) { clickEl(loc, f != null && f.hasInner, 2000); settle(page, 1200); }
+        }
+    }
+    private boolean baselineScreen(String url) { // 일부러 없는 경로를 연 화면과 누를 것이 거의 같으면 없는 화면
+        Set<String> cur = sigs();
+        if (hashBaseline == null) { goTo(U.of(U.of(cfg.target).pathname + hashPrefix + "/apimapper-no-such-route", cfg.target).href()); hashBaseline = sigs(); goTo(url); }
+        Set<String> all = new HashSet<>(cur); all.addAll(hashBaseline);
+        return cur.stream().filter(hashBaseline::contains).count() / (double) Math.max(1, all.size()) >= 0.9;
+    }
+    private void goTo(String url) {
+        openHeader = null; state.action = "load"; state.page = pageKey(url);
+        Response resp = openFresh(page, url, 15000);
+        lastDoc = resp == null ? null : squash(bodyText(resp));
+        settle(page, 5000);
+        dismissGreeting();
+        if (isHttp(page.url()) && !inScope(page.url(), cfg.scope)) { // 안 → 안 → 밖 으로 이어진 이동은 도착 주소를 보고 빠진다
+            log("[crawl:" + role.name + "] 범위 밖으로 이동됨 → 중단: " + cut(page.url(), 80));
+            ok(() -> page.navigate("about:blank"));
+            return;
+        }
+        boolean askedLogin = auth.loginUrl() != null && pageKey(url).equals(pageKey(auth.loginUrl()));
+        boolean loginShown = !askedLogin && Auth.looksLoggedOut(page, cfg, auth.loginUrl()) && Auth.hasPassword(page);
+        if (!auth.anonymous() && relogins < 5 && (loginShown || sessionLost())) {
+            relogins++;
+            log("[crawl:" + role.name + "] 세션 만료/로그아웃 감지 → 재로그인");
+            context.clearCookies();
+            ok(() -> page.evaluate("() => { localStorage.clear(); sessionStorage.clear(); }"));
+            Auth.Result again = Auth.login(context, cfg, role);
+            if (again.ok()) {
+                Object ss = or(() -> again.page().evaluate("() => ({ ...sessionStorage })"), Map.of()); // 탭마다 따로인 저장소는 옮겨 준다
+                ok(() -> again.page().close());
+                ok(() -> page.evaluate("(o) => { for (const [k, v] of Object.entries(o)) sessionStorage.setItem(k, v); }", ss));
+                openFresh(page, url, 30000); settle(page, 5000);
+            }
+        }
+    }
+    private void back(String here) { if (!page.url().equals(here)) { goTo(here); restoreTrail(); } }
+
+    /** 헤더 메뉴가 드러낸 버튼이면 바깥 메뉴부터 차례로 돌려준다 (메뉴 → 하위 메뉴 → 항목) */
+    private List<String> revealerOf(String sig, Set<String> seen) {
+        for (var e : headerReveals.entrySet()) if (e.getValue().contains(sig) && !seen.contains(e.getKey())) { seen.add(e.getKey()); List<String> o = revealerOf(e.getKey(), seen); o.add(e.getKey()); return o; }
+        return new ArrayList<>();
+    }
+    private List<String> revealerOf(String sig) { return revealerOf(sig, new HashSet<>()); }
+    private boolean isClicked(String s) { return dryDone.contains(s) || clicked.contains("HEADER|" + s) || clicked.contains(state.page + "|" + s); }
+    private List<String> pendingIn(String t, Set<String> seen) {
+        List<String> o = new ArrayList<>();
+        if (!seen.add(t)) return o;
+        for (String s : headerReveals.getOrDefault(t, Set.of())) { if (!isClicked(s)) o.add(s); o.addAll(pendingIn(s, seen)); }
+        return o;
+    }
+    private List<String> pendingIn(String t) { return pendingIn(t, new HashSet<>()); }
+    /** <form> 없는 입력 묶음이 여러 화면에 똑같이 있으면(상단 검색창 등) 사이트 전체에서 두 번까지만 */
+    private boolean repeatedGroup(Locator loc, String sig) {
+        if (or(() -> loc.getAttribute("data-am-vform"), null) == null) return false;
+        return classCount.merge("VFORM|" + sig, 1, Integer::sum) > 2;
+    }
+    private void noteSib(String l) { ok(() -> { Set<String> s = siblings.computeIfAbsent(pageKey(l), k -> new LinkedHashSet<>()); if (s.size() < 6) s.add(l); }); }
+    private void enqueueLinks(boolean dedupe) { for (String l : links()) { noteSib(l); if (!visited.contains(pageKey(l)) && !(dedupe && queue.contains(l))) queue.add(l); } }
+
+    private Deferred defer(Item it, String here, String kind, List<String> prelude, boolean self) {
+        Deferred d = new Deferred(); d.url = here; d.page = state.page; d.sig = it.sig; d.text = it.text; d.y = it.y; d.inHeader = it.inHeader; d.ctx = it.ctx; d.kind = kind; d.prelude = prelude; d.selfDestroy = self;
+        deferred.add(d); return d;
+    }
+    @SafeVarargs private static List<String> cat(List<String>... ls) { List<String> o = new ArrayList<>(); for (var l : ls) o.addAll(l); return o; }
+
+    /** 위험 버튼 모의 실행: 쓰기 요청을 보류한 상태로 눌러 본다. 서버 데이터는 그대로지만 삭제 API 의 METHOD, URL, 본문이 기록된다 */
+    private boolean dryRun(String here, Item it, String openerSig, boolean fresh) {
+        if (!cfg.crawl.dryRunDanger || outOfBudget()) return false;
+        String k = (it.inHeader ? "HEADER" : state.page) + "|dry|" + kindOf(it);
+        if (clicked.contains(k) || dryFails.getOrDefault(k, 0) >= 3) return false;
+        actions++; dryRuns++;
+        int held0 = state.held, sink0 = sink.size();
+        List<Cookie> cookies = null; Object web = null; boolean saved = false;
+        try {
+            if (openerSig != null) {
+                if (!fresh) { goTo(here); restoreTrail(); }
+                Item op = locate(openerSig);
+                if (op == null) return false;
+                click(op, 2000); settle(page, 1200); expandDialog();
+            }
+            Item loc = locate(it.sig);
+            if (loc == null) for (String t : revealerOf(it.sig)) { // 화면을 다시 불러오며 닫힌 메뉴를 바깥부터 다시 연다
+                Item op = locate(t);
+                if (op == null) break;
+                click(op, 2000); settle(page, 1200);
+                loc = locate(it.sig);
+                if (loc != null) break;
+            }
+            if (loc == null) { dryFails.merge(k, 1, Integer::sum); return false; }
+            clicked.add(k); dryDone.add(it.sig);
+            cookies = or(context::cookies, null); web = or(() -> page.evaluate(js("saveWeb")), null); saved = true; // 브라우저 저장소만 지우는 로그아웃 대비
+            state.hold = state.dryRun = state.allowDanger = true;
+            state.action = "dryrun:" + it.text;
+            click(loc, 2500);
+            settle(page, 1500);
+            Locator dlg = topDialog();
+            if (cnt(dlg) > 0 && cnt(dlg.locator("input[type=password]")) == 0) fillDialog(dlg);
+            sleep(page, 300);
+            // 다른 화면으로 이동했으면 위험 동작이 아니라 화면 링크다
+            String now = page.url();
+            if (!selfDestroy(it.text) && !now.equals(here) && inScope(now, cfg.scope) && !visited.contains(pageKey(now)) && !queue.contains(now)) queue.add(now);
+        } finally {
+            state.hold = state.dryRun = state.allowDanger = state.inDialog = false;
+            if (saved) {
+                final List<Cookie> cs = cookies; final Object w = web;
+                if (cs != null) { ok(context::clearCookies); ok(() -> context.addCookies(cs)); }
+                if (w != null) ok(() -> page.evaluate(js("restoreWeb"), w));
+            }
+            List<String> api = sink.subList(sink0, sink.size()).stream().filter(Exchange::isHeld).map(x -> apiKey(x.method, x.url)).distinct().toList();
+            if (!api.isEmpty()) for (Deferred d : deferred) if (Objects.equals(d.page, state.page) && d.sig != null && kindOf(d.sig, d.ctx, d.inHeader).equals(kindOf(it))) { d.api = api; break; }
+            if (state.held > held0) log("[crawl:" + role.name + "] 모의 실행 '" + it.text + "' → 보류한 쓰기 요청 " + (state.held - held0) + "건");
+            goTo(here); restoreTrail();
+        }
+        return true;
+    }
+    private Item locate(String sig) { Item f = find(marks(), sig); return f != null && cnt(el(f.sig)) > 0 ? f : null; }
+
+    private Item lastClick; private int lastHeldDel; private List<String> lastTrail;
+    /** 방금 누른 버튼 때문에 DELETE 가 보류됐으면 그 버튼을 위험 버튼으로 학습한다 */
+    private void learnFrom(String here) {
+        Item it = lastClick; lastClick = null;
+        if (it == null || state.heldDelete <= lastHeldDel || it.text.isEmpty()) return;
+        cfg.learnedDanger.add(low(it.text)); learned++;
+        if (deferredSeen.add(state.page + "|" + kindOf(it))) { Deferred d = defer(it, here, "delete", lastTrail, false); d.ctx = null; d.learned = true; }
+        log("[crawl:" + role.name + "] '" + it.text + "' 를 누르니 DELETE 요청 → 위험 버튼으로 학습 (요청은 보류, 삭제 단계에서 실행)");
+    }
+    private String kindName(Item it) { return consume(it.text) && !danger(it.text) ? "consume" : "delete"; }
+
+    private void visit(String url, String key) {
+        goTo(url);
+        final String here = page.url();
+        if (!isHttp(here)) return;
+        U hu = U.of(here);
+        if (has(HASH_ROUTE, hu.hash)) { hashRouting = true; hashPrefix = hu.hash.startsWith("#!") ? "#!" : "#"; }
+        String root = U.of(cfg.target).pathname;
+        if (lastDoc != null && hu.pathname.equals(root) && shellDoc == null) shellDoc = lastDoc;
+        if (hashRouting && shellDoc != null && shellDoc.equals(lastDoc) && !hu.pathname.equals(root) && !hu.pathname.equals(root.replaceFirst("/\\z", ""))) { // 없는 경로에 첫 화면을 대신 준 것
+            shellSkips++;
+            String h = U.of(root + hashPrefix + hu.pathname, cfg.target).href(), hk = pageKey(h);
+            if (!visited.contains(hk) && hashSeeds.add(hk)) seedQueue.add(h);
+            log("[crawl:" + role.name + "] SPA 껍데기 경로 → 해시 주소로 다시 시도: " + hu.pathname);
+            return;
+        }
+        if (hashSeeds.contains(key) && baselineScreen(url)) { shellSkips++; log("[crawl:" + role.name + "] 없는 화면(기준선과 같음) 건너뜀: " + key); return; }
+        visited.add(pageKey(here));
+        state.page = pageKey(here);
+        log("[crawl:" + role.name + "] page " + visited.size() + ": " + state.page + " (actions=" + actions + ", api=" + count + (state.held > 0 ? ", 보류=" + state.held : "") + ")");
+        Progress.role(role.name, Map.of("pages", visited.size(), "actions", actions, "api", count, "held", state.held, "page", state.page, "seconds", (System.currentTimeMillis() - t0) / 1000,
+                "budget", Map.of("pages", cfg.crawl.maxPagesPerRole, "actions", cfg.crawl.maxActionsPerRole, "minutes", cfg.crawl.maxMinutesPerRole)));
+        state.pageWrites = 0;
+        if (cfg.crawl.screenshots && !screens.containsKey(state.page)) shot(page, cfg, screens, role.name, state.page, state.page.replaceAll("[^A-Za-z0-9_{}-]+", "_").replaceAll("^_+|_+\\z", ""));
+        enqueueLinks(false);
+        trail = new ArrayList<>();
+
+        pageForms(here);
+        pageFiles(here);
+        ok(() -> page.evaluate(js("radios"))); // 폼 밖 라디오: 그룹마다 첫 선택지를 골라 '선택해야 켜지는 버튼'을 활성화
+        pageSelects(here);
+        pageDrop(here);
+        // 검색 폼이나 필터를 건드렸으면 화면을 다시 불러 원래 목록으로 되돌린다
+        if (state.needReset && !state.filesStaged && page.url().equals(here)) goTo(here);
+        state.needReset = state.filesStaged = false;
+
+        clickLoop(here);
+        learnFrom(here);
+        // 생성 후 재방문: 무언가 만들어졌으면 한 번 더 돌면서 새로 생긴 버튼을 누른다
+        if (cfg.crawl.revisitAfterWrite > 0 && state.pageWrites > 0 && revisits.getOrDefault(state.page, 0) < cfg.crawl.revisitAfterWrite && revisitTotal < cfg.crawl.maxRevisits && !outOfBudget()) {
+            revisits.merge(state.page, 1, Integer::sum); revisitTotal++;
+            for (var m : List.of(toggles, openers)) for (String s : m.getOrDefault(state.page, Set.of())) { clicked.remove(state.page + "|" + s); classCount.put(state.page + "|" + classOf(s), 0); }
+            visited.remove(key); visited.remove(state.page);
+            queue.addFirst(here);
+            log("[crawl:" + role.name + "] 생성 후 재방문 예약: " + state.page + " (쓰기 성공 " + state.pageWrites + "건, " + revisits.get(state.page) + "번째)");
+        }
+    }
+    static void shot(Page page, Cfg cfg, Map<String, String> screens, String role, String key, String name) {
+        ok(() -> {
+            Path dir = cfg.out.resolve("screens").resolve(role);
+            try { Files.createDirectories(dir); } catch (Exception e) { throw new RuntimeException(e); }
+            page.screenshot(new Page.ScreenshotOptions().setPath(dir.resolve(name + ".jpg")).setType(ScreenshotType.JPEG).setQuality(45));
+            screens.put(key, "screens/" + role + "/" + name + ".jpg");
+        });
+    }
+
+    private void pageForms(String here) {
+        int n = Math.min(cnt(forms()), 5);
+        for (int i = 0; i < n && !outOfBudget(); i++) {
+            Locator f = forms().nth(i); // 화면을 다시 불렀으면 표시가 사라지므로 매번 다시 찾는다
+            String sig = formSig(f), k = state.page + "|form|" + sig;
+            if (clicked.contains(k) || repeatedGroup(f, sig)) continue;
+            clicked.add(k); actions++;
+            int w0 = state.writes.size();
+            fillAndSubmit(f);
+            if (state.writes.size() == w0) state.needReset = true; // 쓰기 없이 끝난 폼 = 검색, 필터
+            if (!page.url().equals(here)) goTo(here);
+        }
+    }
+    /** 폼 밖에 숨어 있는 파일 입력칸 (프로필 사진처럼 고르면 바로 올라가는 것) */
+    private void pageFiles(String here) {
+        String k = state.page + "|files";
+        if (clicked.contains(k) || outOfBudget()) return;
+        clicked.add(k);
+        if (state.needReset && page.url().equals(here)) { goTo(here); state.needReset = false; }
+        state.action = "file-input";
+        Set<String> before = sigs();
+        int nf = fillFiles(page.locator("body"));
+        if (nf == 0) return;
+        actions++; fileHits += nf; state.filesStaged = true;
+        settle(page);
+        Item commit = marks().stream().filter(i -> !before.contains(i.sig) && has(cfg.SUBMIT, i.text) && !has(cfg.CANCEL, i.text) && !denied(i.text)).findFirst().orElse(null);
+        if (commit != null) { // 파일을 고르면 새로 나타나는 '올리기' 버튼을 바로 누른다
+            state.action = "file-commit:" + commit.text;
+            click(commit, 2500); settle(page);
+            Locator cd = topDialog();
+            if (cnt(cd) > 0) { fillDialog(cd); press("Escape"); }
+            state.filesStaged = false;
+        }
+        Locator d = topDialog();
+        if (cnt(d) > 0) { fillAndSubmit(d); press("Escape"); }
+        if (!page.url().equals(here)) goTo(here);
+    }
+    /** 폼 밖 select: 목록 행 안의 것은 바꾸면 바로 저장되므로 마지막 단계로 미루고, 행 밖의 것(필터, 정렬)은 지금 바꿔 본다 */
+    private void pageSelects(String here) {
+        List<?> sels = or(() -> (List<?>) page.evaluate(js("selects")), List.of());
+        for (Object o : sels.subList(0, Math.min(4, sels.size()))) {
+            int idx = ((Number) ((Map<?, ?>) o).get("i")).intValue();
+            if (truthy(((Map<?, ?>) o).get("inRow"))) {
+                if (deferredSeen.add(state.page + "|select-row")) { Deferred d = new Deferred(); d.url = here; d.page = state.page; d.sig = "SELECT|" + idx; d.text = "select"; d.kind = "select"; d.selIndex = idx; d.prelude = new ArrayList<>(trail); deferred.add(d); }
+            } else if (!clicked.contains(state.page + "|sel|" + idx) && !outOfBudget()) {
+                clicked.add(state.page + "|sel|" + idx); actions++;
+                state.action = "select-filter"; state.needReset = true;
+                Locator loc = page.locator("[data-am-sel=\"" + idx + "\"]").first();
+                int n = cnt(loc.locator("option"));
+                ok(() -> loc.selectOption(new SelectOption().setIndex(n - 1), new Locator.SelectOptionOptions().setTimeout(1500)));
+                settle(page, 1500);
+                if (!page.url().equals(here)) goTo(here);
+            }
+        }
+    }
+    private void pageDrop(String here) {
+        String k = state.page + "|drop";
+        if (clicked.contains(k) || outOfBudget()) return;
+        clicked.add(k);
+        if (!or(() -> (Boolean) page.evaluate(js("dropFind")), false)) return;
+        actions++; state.action = "file-drop";
+        ok(() -> page.locator("[data-am-drop]").first().evaluate(js("dropFile")));
+        settle(page);
+        if (!page.url().equals(here)) goTo(here);
+    }
+
+    private void clickLoop(String here) {
+        int perPage = 0; boolean hoverDone = false;
+        while (!outOfBudget() && perPage < cfg.crawl.maxClicksPerPage) {
+            learnFrom(here);
+            List<Item> items = marks();
+            List<Item> pending = new ArrayList<>();
+            for (Item it : items) if (headerOwned.contains(it.sig)) it.inHeader = true;
+            for (Item it : items) // 위험 버튼은 누르지 않고 기록만 해 둔다
+                if ((dangerItem(it) || !it.popup && deferConsume && consume(it.text)) && deferredSeen.add(state.page + "|" + kindOf(it))) { defer(it, here, kindName(it), cat(trail, revealerOf(it.sig)), selfDestroy(it.text)); pending.add(it); }
+            if (!pending.isEmpty() && cfg.crawl.dryRunDanger) { for (Item it : pending) dryRun(here, it, null, false); continue; }
+
+            Set<String> visible = items.stream().map(i -> i.sig).collect(Collectors.toSet());
+            for (var e : headerReveals.entrySet()) { // 메뉴가 드러낸 항목이 남았는데 닫혀 있으면 그 메뉴 버튼을 다시 누를 수 있게 한다
+                String t = e.getKey(); List<String> left = pendingIn(t);
+                if (left.isEmpty() || !isClicked(t) || !visible.contains(t) || e.getValue().stream().anyMatch(s -> visible.contains(s) && (left.contains(s) || !pendingIn(s).isEmpty()))) continue;
+                int[] ro = headerReopen.computeIfAbsent(t, x -> new int[]{0, Integer.MAX_VALUE});
+                if (left.size() < ro[1]) { ro[0] = 0; ro[1] = left.size(); }
+                if (ro[0] >= 8) continue;
+                ro[0]++;
+                for (String sc : List.of("HEADER", state.page)) { clicked.remove(sc + "|" + t); classCount.put(sc + "|" + classOf(t), 0); }
+            }
+            final Menu menu = openHeader;
+            java.util.function.Predicate<Item> inMenu = it -> menu != null && menu.set.contains(it.sig);
+            List<Item> ordered = new ArrayList<>(items); // 방금 펼친 하위 메뉴 → 열린 메뉴 → 본문 → 나가기 버튼
+            ordered.sort(Comparator.comparingInt(it -> menu != null && menu.inner.contains(it.sig) ? -1 : inMenu.test(it) ? 0 : has(cfg.EXIT, it.text) ? 2 : 1));
+            Item next = ordered.stream().filter(it -> {
+                String sc = it.inHeader ? "HEADER" : state.page; // 헤더와 사이드바는 사이트 전체에서 한 번만
+                if (!inMenu.test(it) && it.tplN >= 8 && classCount.getOrDefault(sc + "|tpl|" + it.tpl, 0) >= cfg.crawl.maxSameTemplate) return false; // 같은 틀이 많은 목록은 표본만
+                return !clicked.contains(sc + "|" + it.sig) && classCount.getOrDefault(sc + "|" + classOf(it.sig), 0) < cfg.crawl.maxSameKind && !dangerItem(it) && !(!it.popup && deferConsume && consume(it.text));
+            }).findFirst().orElse(null);
+            if (next == null && !hoverDone) { hoverDone = true; next = hover(items); }
+            if (next == null) break;
+            if (openHeader != null && !next.sig.equals(openHeader.t) && !openHeader.set.contains(next.sig)) { // 열린 메뉴 밖을 누르면 첫 클릭은 메뉴 닫기로만 먹힌다 → 먼저 닫는다
+                press("Escape"); sleep(page, 200);
+                Set<String> vis = sigs();
+                if (openHeader.set.stream().anyMatch(vis::contains)) { clickEl(el(openHeader.t), false, 1500); sleep(page, 250); marks(); }
+                openHeader = null;
+            }
+            String sc = next.inHeader ? "HEADER" : state.page;
+            clicked.add(sc + "|" + next.sig);
+            classCount.merge(sc + "|" + classOf(next.sig), 1, Integer::sum);
+            if (next.tpl != null && !next.tpl.isEmpty()) classCount.merge(sc + "|tpl|" + next.tpl, 1, Integer::sum);
+            perPage++; actions++;
+            String before = domSig(); int pop0 = popupLayers(), w0 = state.writes.size() + state.held;
+            lastClick = next; lastHeldDel = state.heldDelete; lastTrail = new ArrayList<>(trail);
+            String label = next.text.isEmpty() ? next.sig.split("\\|")[0] : next.text;
+            state.action = "click:" + label;
+            if (DEBUG) log("[debug] click " + next.sig + " (trail=" + trail.size() + ")");
+            click(next, 2500);
+            settle(page);
+            String after = page.url();
+            if (!after.equals(here)) {
+                if (inScope(after, cfg.scope) && !visited.contains(pageKey(after))) queue.add(after);
+                goTo(here); state.page = pageKey(here); restoreTrail();
+                continue;
+            }
+            enqueueLinks(true);
+            if (!next.popup && domSig().equals(before)) continue;
+            Locator dialog = topDialog();
+            if (cnt(dialog) > 0) dialogOpened(here, next, dialog); else inlineChanged(here, next, label, visible, pop0, w0);
+        }
+    }
+    /** 더 누를 게 없으면 목록 행에 마우스를 올려 숨은 메뉴를 드러낸다 */
+    private Item hover(List<Item> items) {
+        Set<String> before = items.stream().map(i -> i.sig).collect(Collectors.toSet()), cls = new HashSet<>();
+        Locator rows = page.locator(ROWLIKE);
+        int n = Math.min(cnt(rows), 40);
+        for (int i = 0; i < n && cls.size() < 6; i++) {
+            Locator r = rows.nth(i);
+            if (!cls.add(or(() -> (String) r.evaluate("(e) => e.tagName + '.' + e.className"), ""))) continue;
+            ok(() -> r.hover(new Locator.HoverOptions().setTimeout(800)));
+            sleep(page, 150);
+            for (Item it : marks()) if (!before.contains(it.sig) && !clicked.contains(state.page + "|" + it.sig) && !danger(it.text) && !(deferConsume && consume(it.text))) { hoverHits++; return it; }
+        }
+        return null;
+    }
+    private void dialogOpened(String here, Item next, Locator dialog) {
+        String dlgKey = classOf(next.sig) + "|" + classOf(formSig(dialog));
+        Shared shared = sharedDlg.get(dlgKey);
+        if (shared != null && shared.pages.size() >= 2 && !shared.pages.contains(state.page)) { press("Escape"); settle(page, 800); back(here); return; } // 어느 화면에나 떠 있는 위젯
+        int dw0 = state.writes.size();
+        expandDialog();
+        List<Item> dlgDanger = new ArrayList<>(), tabs = new ArrayList<>(), other = new ArrayList<>();
+        String IN = "e.closest('[role=dialog], .modal, [aria-modal=true]')";
+        for (Item it : marks()) {
+            String r0 = it.sig.split("\\|", -1)[1];
+            boolean cons = consume(it.text), dang = danger(it.text);
+            if (r0.equals("tab") || r0.equals("switch")) { // 모달 안의 탭은 나중에 하나씩 눌러 본다
+                if (or(() -> (Boolean) el(it.sig).evaluate("(e) => !!" + IN + " && !(e.getAttribute('aria-selected') === 'true' || e.getAttribute('aria-checked') === 'true')"), false)) tabs.add(it);
+            } else if (!it.text.isEmpty() && !has(cfg.SUBMIT, it.text) && !has(cfg.CANCEL, it.text) && !it.type.equals("submit") && !dang && !cons && other.size() < 4 && other.stream().noneMatch(o -> kindOf(o).equals(kindOf(it))) && cfg.crawl.dryRunDanger) {
+                // 제출, 취소, 탭이 아닌 버튼도 쓰기 보류 상태로 한 번씩 눌러 본다
+                if (or(() -> (Boolean) el(it.sig).evaluate("(e) => !!" + IN + " && !e.hasAttribute('aria-expanded')"), false) && !clicked.contains(state.page + "|dry|" + kindOf(it))) other.add(it);
+            }
+            if (!dang && !(deferConsume && cons)) continue;
+            if (!or(() -> (Boolean) el(it.sig).evaluate("(e) => !!" + IN), false)) continue;
+            if (deferredSeen.add(state.page + "|" + kindOf(it))) defer(it, here, kindName(it), cat(trail, revealerOf(next.sig), List.of(next.sig)), selfDestroy(it.text));
+            if (!clicked.contains((it.inHeader ? "HEADER" : state.page) + "|dry|" + kindOf(it))) dlgDanger.add(it);
+        }
+        enqueueLinks(true);
+        int pw0 = state.pageWrites;
+        if (clicked.add(state.page + "|dialog|" + next.sig)) { actions++; fillDialog(dialog); }
+        String reqs = state.writes.subList(dw0, state.writes.size()).stream().map(w -> apiKey(w.method, w.url)).distinct().sorted().collect(Collectors.joining(","));
+        if (!reqs.isEmpty()) { if (shared != null && shared.reqs.equals(reqs)) shared.pages.add(state.page); else sharedDlg.put(dlgKey, new Shared(reqs, new HashSet<>(Set.of(state.page)))); }
+        press("Escape"); settle(page, 800);
+        if (state.pageWrites > pw0 && !next.inHeader) { addTo(openers, state.page, next.sig); openerUrl.put(state.page, here); }
+        back(here);
+        for (Item tab : tabs.subList(0, Math.min(3, tabs.size()))) { // 모달을 다시 열고 → 탭 → 그 폼을 채워 제출
+            String tk = state.page + "|dlgtab|" + classOf(next.sig) + "|" + classOf(tab.sig);
+            if (clicked.contains(tk) || outOfBudget()) continue;
+            clicked.add(tk); actions++;
+            Item op = locate(next.sig);
+            if (op == null) break;
+            click(op, 2000); settle(page, 1200);
+            Item tl = locate(tab.sig);
+            if (tl == null) { press("Escape"); continue; }
+            state.action = "tab:" + tab.text;
+            click(tl, 2000); settle(page, 1200);
+            Locator d2 = topDialog();
+            if (cnt(d2) > 0) fillDialog(d2);
+            press("Escape"); settle(page, 800);
+            back(here);
+        }
+        if ((!dlgDanger.isEmpty() || !other.isEmpty()) && cfg.crawl.dryRunDanger) {
+            learnFrom(here);
+            boolean fresh = false;
+            dlgDanger.addAll(other);
+            for (Item it : dlgDanger) fresh = dryRun(here, it, next.sig, fresh) || fresh;
+        }
+    }
+    /** 모달이 아닌 변화: 그 자리에서 열린 편집 폼, 인라인 편집, 헤더 메뉴, 탭 전환 */
+    private void inlineChanged(String here, Item next, String label, Set<String> visible, int pop0, int w0) {
+        int n = Math.min(cnt(forms()), 5); boolean submitted = false;
+        for (int i = 0; i < n; i++) {
+            Locator f = forms().nth(i); String sig = formSig(f), k = state.page + "|form|" + sig;
+            if (clicked.contains(k) || repeatedGroup(f, sig)) continue;
+            clicked.add(k); actions++; submitted = true;
+            fillAndSubmit(f);
+            if (!page.url().equals(here)) { goTo(here); restoreTrail(); break; }
+        }
+        if (!submitted && page.url().equals(here)) {
+            Locator foc = page.locator("input:focus, textarea:focus, [contenteditable=true]:focus").first();
+            if (cnt(foc) > 0) { // 폼 없이 입력칸이 생기고 포커스가 갔으면 값을 바꿔 Enter
+                String cur = or(foc::inputValue, "");
+                state.action = "inline:" + label;
+                ok(() -> foc.fill(cur.isEmpty() ? "apimapper-test" : cur.endsWith(" (수정)") ? cur : cur + " (수정)", fo(1500)));
+                ok(() -> foc.press("Enter"));
+                settle(page);
+                submitted = true;
+                back(here);
+            }
+        }
+        if (submitted || !page.url().equals(here)) return;
+        if (next.inHeader || next.popup || popupLayers() > pop0 && !isDialogOpen()) { // 잠깐 뜨는 겹침 요소는 복원 경로에 넣지 않는다
+            Set<String> fresh = sigs(); fresh.removeAll(visible);
+            if (fresh.isEmpty()) return;
+            headerReveals.computeIfAbsent(next.sig, k -> new LinkedHashSet<>()).addAll(fresh);
+            Set<String> all = new LinkedHashSet<>(openHeader != null && openHeader.set.contains(next.sig) ? openHeader.set : Set.of()); all.addAll(fresh);
+            openHeader = new Menu(next.sig, all, fresh);
+            if (next.inHeader) headerOwned.addAll(fresh);
+        } else if (state.writes.size() + state.held <= w0) { // 쓰기를 낸 클릭은 화면 상태 전환이 아니라 동작이다
+            trail.add(next.sig); if (trail.size() > 6) trail.remove(0);
+            addTo(toggles, state.page, next.sig);
+        }
+    }
+}

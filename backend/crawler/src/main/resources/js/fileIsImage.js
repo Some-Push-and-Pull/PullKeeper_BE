@@ -1,0 +1,1 @@
+(e) => /image|photo|picture|avatar|이미지|사진|그림/i.test(`${e.name} ${e.id} ${e.getAttribute('aria-label') || ''} ${(e.closest('form, label, [data-am-vform]') || e.parentElement)?.innerText?.slice(0, 200) || ''}`)

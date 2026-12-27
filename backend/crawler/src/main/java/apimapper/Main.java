@@ -1,0 +1,260 @@
+package apimapper;
+
+import apimapper.Model.*;
+import com.fasterxml.jackson.core.type.TypeReference;
+import java.nio.file.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+import java.util.regex.Pattern;
+import java.util.stream.*;
+import static apimapper.Util.*;
+
+/**
+ * 파이프라인: 판별 → 후보 수집 → 권한별 브라우저 크롤(계정마다 스레드 하나) → 상태 변경 → 정규화 → 권한 재검증 → 삭제 → 리포트
+ * 사용: java -jar apimapper.jar config.json [--only crawl|replay|destructive|report] [--roles staff,lead] [--no-destructive]
+ */
+public final class Main {
+    static Cfg cfg; static String only; static List<String> roleFilter; static boolean noDestructive;
+    static final TypeReference<List<Exchange>> XS = new TypeReference<>() {}; static final TypeReference<List<Summary>> CS = new TypeReference<>() {};
+    static final Pattern PRIV = rx("rank|role|admin|level|grade|perm|authori|privilege|group");
+    static final Pattern STD = rx("^(authorization|cookie|content-type|content-length|accept|accept-language|accept-encoding|user-agent|referer|origin|host|connection|cache-control|pragma|sec-|x-requested-with|x-xsrf-token|x-csrf-token|if-|priority|upgrade-insecure|dnt|traceparent|x-request-id|x-trace)");
+    static Path f(String n) { return cfg.out.resolve(n); }
+
+    public static void main(String[] args) {
+        System.setOut(new java.io.PrintStream(new java.io.FileOutputStream(java.io.FileDescriptor.out), true, java.nio.charset.StandardCharsets.UTF_8));
+        try {
+            List<String> a = List.of(args);
+            String file = a.stream().filter(x -> x.endsWith(".json")).findFirst().orElse("config.json");
+            only = opt(a, "--only"); String rf = opt(a, "--roles"); roleFilter = rf == null ? null : List.of(rf.split(",")); noDestructive = a.contains("--no-destructive");
+            cfg = Cfg.load(Paths.get(file)); Files.createDirectories(cfg.out);
+            Map<String, Object> meta = new LinkedHashMap<>(); meta.put("target", cfg.target); meta.put("profile", cfg.profile); meta.put("engineOnly", cfg.engineOnly); meta.put("only", only); meta.put("roleNames", cfg.roles.stream().map(r -> r.name).toList());
+            Progress.init(cfg.out, meta);
+            run();
+            System.exit(0);
+        } catch (Throwable e) { e.printStackTrace(); System.exit(1); }
+    }
+    private static String opt(List<String> a, String n) { int i = a.indexOf(n); return i >= 0 && i + 1 < a.size() ? a.get(i + 1) : null; }
+
+    static String preCrawlPrefix(Discovered d) {
+        for (String u : d.baseURLs) if (u.startsWith("/")) return u.replaceFirst("/\\z", "");
+        Map<String, Integer> c = new LinkedHashMap<>();
+        for (PathCand p : d.candidates) { String[] s = p.path.split("/", -1); c.merge(s.length > 1 ? s[1] : "", 1, Integer::sum); }
+        String top = null; for (var e : c.entrySet()) if (top == null || e.getValue() > c.get(top)) top = e.getKey();
+        return "api".equals(top) ? "/api" : "";
+    }
+
+    /** 계정 스레드: 자기 브라우저를 띄우고 일을 마치면 닫는다. 화면 조작 안에서 이벤트 처리가 겹쳐 쌓일 수 있어 스택을 넉넉히 준다 */
+    static CompletableFuture<Void> thread(String name, Runnable r) {
+        CompletableFuture<Void> f = new CompletableFuture<>();
+        Thread t = new Thread(null, () -> { try { r.run(); f.complete(null); } catch (Throwable e) { f.completeExceptionally(e); } }, name, 64L << 20);
+        t.setDaemon(true); t.start();
+        return f;
+    }
+
+    record Done(List<Exchange> sink, Summary sum) {}
+    static List<Exchange> exchanges; static List<Summary> crawls;
+
+    static void crawl(Discovered disc, Katana kat) {
+        cfg.apiPrefix = preCrawlPrefix(disc);
+        List<String> seeds = Normalize.routeSeeds(disc, kat, cfg, cfg.apiPrefix).stream().limit(150).toList();
+        log("[crawl] 라우트 시드 " + seeds.size() + "개");
+        exchanges = new ArrayList<>(readJson(f("03-exchanges.json"), XS, List.of()).stream().filter(x -> roleFilter != null && !roleFilter.contains(x.role)).toList());
+        crawls = new ArrayList<>(readJson(f("03-crawls.json"), CS, List.of()).stream().filter(c -> roleFilter != null && !roleFilter.contains(c.role)).toList());
+        cfg.store = ValueStore.from(exchanges); // 모든 권한이 공유하는 값 저장소
+        cfg.paramRoutes = disc.candidates.stream().filter(c -> c.kind.equals("route") && c.path.matches(".*/:[A-Za-z].*")).map(c -> c.path).toList();
+        log("[crawl] 파라미터 라우트 " + cfg.paramRoutes.size() + "개 (시나리오 깊이 " + cfg.crawl.scenarioDepth + ")");
+        // 비로그인 먼저, 그다음 상위 권한부터
+        List<Cfg.Role> order = new ArrayList<>(cfg.roles);
+        if (cfg.crawl.crawlOrder.equals("high-first")) order.sort(Comparator.<Cfg.Role>comparingInt(r -> r.level == 0 ? 0 : 1).thenComparingInt(r -> -r.level));
+        List<Cfg.Role> todo = order.stream().filter(r -> roleFilter == null || roleFilter.contains(r.name)).toList();
+        Done[] done = new Done[todo.size()]; Object lock = new Object();
+        AtomicReference<CompletableFuture<Void>> dispT = new AtomicReference<>(); Done[] disp = new Done[1];
+        IntConsumerX one = i -> {
+            List<Exchange> sink = new ArrayList<>(); Summary s;
+            try (Session b = new Session(cfg)) { s = new Crawl(cfg, todo.get(i), sink).run(b.browser, seeds); }
+            synchronized (lock) { // 권한 하나 끝날 때마다 저장. 순서는 끝난 순서가 아니라 원래 계정 순서
+                done[i] = new Done(sink, s);
+                List<Exchange> xs = new ArrayList<>(exchanges); List<Summary> cs = new ArrayList<>(crawls);
+                for (Done d : done) if (d != null) { xs.addAll(d.sink); cs.add(d.sum); }
+                writeJson(f("03-exchanges.json"), xs); writeJson(f("03-crawls.json"), cs);
+            }
+        };
+        Runnable startDisp = () -> { // 첫 로그인 계정이 끝나면 바로 시작해 남은 계정, 상태 변경 단계와 겹쳐 돈다
+            synchronized (lock) {
+                if (dispT.get() != null || !cfg.crawl.disposableAccount || roleFilter != null && !roleFilter.contains("disposable")) return;
+                List<Summary> known = Arrays.stream(done).filter(Objects::nonNull).map(Done::sum).toList();
+                Pattern acct = rx("비밀번호|password|reset|초기화|탈퇴|withdraw|계정|account");
+                List<String> focus = new ArrayList<>(known.stream().flatMap(c -> c.deferred.stream()).filter(d -> !d.inHeader && has(acct, d.text)).map(d -> d.url).distinct().limit(10).toList());
+                String loginKey = cfg.login.url == null ? null : U.of(cfg.login.url, cfg.target).href();
+                known.stream().flatMap(c -> c.pwPages.stream()).forEach(u -> { if (!u.equals(loginKey) && !focus.contains(u) && focus.size() < 16) focus.add(u); });
+                log("[disposable] 시작 (먼저 들를 화면 " + focus.size() + "개)");
+                dispT.set(thread("disposable", () -> { try (Session b = new Session(cfg)) { List<Exchange> sink = new ArrayList<>(); disp[0] = new Done(sink, new Disposable(cfg, b.browser, sink).run(seeds, focus)); } }));
+            }
+        };
+        int at = 0;
+        while (at < todo.size() && todo.get(at).username == null) { Progress.stage("crawl:" + todo.get(at).name); int i = at++; thread(todo.get(i).name, () -> one.accept(i)).join(); }
+        if (at < todo.size()) Progress.stage("crawl:" + todo.subList(at, todo.size()).stream().map(r -> r.name).collect(Collectors.joining("+")));
+        AtomicInteger next = new AtomicInteger(at);
+        CompletableFuture.allOf(IntStream.range(0, Math.max(1, cfg.crawl.parallelRoles)).mapToObj(w -> thread("crawl-" + w, () -> { for (int i; (i = next.getAndIncrement()) < todo.size(); ) { one.accept(i); startDisp.run(); } })).toArray(CompletableFuture[]::new)).join();
+        startDisp.run();
+        for (Done d : done) { exchanges.addAll(d.sink); crawls.add(d.sum); }
+
+        if (!cfg.crawl.consumeKeywords.isEmpty()) { // 상태 변경 단계: 미뤄 둔 수락, 거절, 반려, 마감을 권한마다 실행 (재검증 전)
+            Progress.stage("consume");
+            thread("consume", () -> { try (Session b = new Session(cfg)) {
+                int rot = 0;
+                for (Cfg.Role role : order) {
+                    Summary c = crawls.stream().filter(x -> x.role.equals(role.name) && x.ok).findFirst().orElse(null);
+                    if (c == null || c.deferred.stream().noneMatch(d -> d.kind.equals("consume"))) continue;
+                    new Destructive(cfg, role, exchanges, true, null, null).run(b.browser, c, rot++);
+                }
+            } }).join();
+            writeJson(f("03-exchanges.json"), exchanges);
+        }
+        if (dispT.get() != null) {
+            dispT.get().join();
+            exchanges.addAll(disp[0].sink); crawls.add(disp[0].sum);
+            writeJson(f("03-exchanges.json"), exchanges); writeJson(f("03-crawls.json"), crawls);
+        }
+    }
+    interface IntConsumerX { void accept(int i); }
+
+    static void run() throws Exception {
+        long t0 = System.currentTimeMillis();
+        Fp fp; DiscFile df;
+        if (only == null || only.equals("crawl")) {
+            Progress.stage("discover");
+            fp = Discover.fingerprint(cfg); df = new DiscFile();
+            if (cfg.discover.jsBundles) df.discovered = Discover.scanBundles(cfg, fp);
+            if (cfg.discover.useKatana) df.katana = Discover.katana(cfg);
+            writeJson(f("01-fingerprint.json"), fp); writeJson(f("02-discovered.json"), df);
+            crawl(df.discovered, df.katana);
+        } else {
+            fp = M.readValue(f("01-fingerprint.json").toFile(), Fp.class); df = M.readValue(f("02-discovered.json").toFile(), DiscFile.class);
+            exchanges = readJson(f("03-exchanges.json"), XS, List.of()); crawls = readJson(f("03-crawls.json"), CS, List.of());
+        }
+        if ("crawl".equals(only)) { Progress.done(Map.of("seconds", sec(t0))); return; }
+        List<Cfg.Role> roles = new ArrayList<>(cfg.roles);
+        if (crawls.stream().anyMatch(c -> c.role.equals("disposable") && c.ok) && roles.stream().noneMatch(r -> r.disposable)) {
+            Cfg.Role d = new Cfg.Role(); d.name = "disposable"; d.disposable = true; d.level = roles.stream().filter(r -> r.username != null).mapToInt(r -> r.level).min().orElse(1); roles.add(d);
+        }
+
+        Progress.stage("normalize");
+        List<Endpoint> all = Normalize.buildInventory(exchanges);
+        String prefix = Normalize.guessApiPrefix(all);
+        List<Endpoint> noise = all.stream().filter(e -> isNoise(e, prefix)).toList();
+        if (!noise.isEmpty()) log("[normalize] 가짜 화면에서 나온 잡음 엔드포인트 " + noise.size() + "개 제외: " + noise.stream().map(e -> e.key).collect(Collectors.joining(", ")));
+        List<Endpoint> inv = all.stream().filter(e -> !isNoise(e, prefix)).toList();
+        List<Candidate> cands = candidates(inv, df, prefix);
+        log("[normalize] 엔드포인트 " + inv.size() + "개 (호출 " + exchanges.size() + "건), API 접두사=" + (prefix.isEmpty() ? "-" : prefix) + ", 미관찰 후보 " + cands.size() + "개");
+        privHeaders(roles);
+
+        ReplayResult rp = Files.exists(f("04-replay.json")) ? M.readValue(f("04-replay.json").toFile(), ReplayResult.class) : null;
+        if (rp == null || !"report".equals(only) && !"destructive".equals(only)) {
+            Progress.stage("replay");
+            rp = new Replay(cfg, roles, Replay.freshAuth(cfg, roles)).run(inv, cands);
+            writeJson(f("04-replay.json"), rp);
+        }
+        if (cfg.apiPrefix.isEmpty()) cfg.apiPrefix = prefix;
+        if (cfg.crawl.destructivePhase && !noDestructive && !"report".equals(only)) {
+            Progress.stage("destructive");
+            List<Exchange> extra = new ArrayList<>();
+            thread("destructive", () -> destructive(roles, extra)).join();
+            writeJson(f("05-destructive-exchanges.json"), extra);
+        }
+        List<Exchange> extra = readJson(f("05-destructive-exchanges.json"), XS, List.of());
+        if (!extra.isEmpty()) {
+            Set<String> before = Stream.concat(inv.stream().map(e -> e.key), rp.results.stream().map(r -> r.key)).collect(Collectors.toSet());
+            List<Exchange> both = new ArrayList<>(exchanges); both.addAll(extra);
+            inv = Normalize.buildInventory(both).stream().filter(e -> !isNoise(e, prefix)).toList();
+            for (Endpoint e : inv) {
+                if (before.contains(e.key)) continue;
+                Row r = new Row(); r.key = e.key; r.method = e.method; r.template = e.template; r.sampleUrl = e.samples.get(0).url; r.sampleRole = e.samples.get(0).role; r.destructive = true;
+                for (var ro : roles) { Cell c = new Cell(); c.observed = e.byRole.containsKey(ro.name); c.result = "SKIPPED_UNSAFE"; r.roles.put(ro.name, c); }
+                rp.results.add(r);
+            }
+            log("[destructive] 추가 호출 " + extra.size() + "건 → 엔드포인트 " + inv.size() + "개");
+        }
+        Set<String> keys = inv.stream().map(e -> e.key).collect(Collectors.toSet());
+        rp.results.removeIf(r -> !keys.contains(r.key));
+        Progress.stage("report");
+        List<Issue> issues = Replay.findIssues(roles, inv, rp);
+        Path report = Report.write(cfg, fp, df.discovered, df.katana, crawls, inv, rp, issues, roles, prefix);
+        long hi = issues.stream().filter(i -> i.severity.equals("high")).count(), md = issues.stream().filter(i -> i.severity.equals("medium")).count();
+        log("[done] " + sec(t0) + "s · 엔드포인트 " + inv.size() + " · 이상징후 high=" + hi + " medium=" + md);
+        log("[done] 리포트: " + report);
+        Progress.done(Map.of("seconds", sec(t0), "endpoints", inv.size(), "issues", Map.of("high", hi, "medium", md)));
+    }
+    private static long sec(long t0) { return Math.round((System.currentTimeMillis() - t0) / 1000.0); }
+
+    /** 가짜 화면 제거: JS 에서 뽑은 경로를 화면 주소로 열었을 때 SPA 가 경로 이름을 ID 로 착각해 부른 API */
+    static boolean isNoise(Endpoint e, String prefix) {
+        return e.byRole.values().stream().allMatch(r -> r.statuses.keySet().stream().mapToInt(Integer::parseInt).allMatch(s -> s >= 400 && s != 401 && s != 403))
+                && e.pages.keySet().stream().map(p -> p.split("\\?", 2)[0]).anyMatch(p -> !p.equals("/") && (prefix + p).equals(e.template));
+    }
+
+    /** 숨은 API 후보: 번들과 katana 에서 본 경로 + 사전 단어. {id} 자리는 크롤에서 실제로 본 값으로 채운다 */
+    static List<Candidate> candidates(List<Endpoint> inv, DiscFile df, String prefix) {
+        List<Candidate> cs = Normalize.unobserved(inv, df.discovered, df.katana, prefix);
+        ValueStore store = ValueStore.from(exchanges);
+        List<String> routes = df.discovered.candidates.stream().filter(c -> c.kind.equals("route")).map(c -> c.path).toList();
+        java.util.function.UnaryOperator<String> shape = s -> s.replaceAll(":[A-Za-z_]\\w*|\\{[^}]*\\}", "{}");
+        Map<String, List<Exchange>> per = exchanges.stream().collect(Collectors.groupingBy(x -> x.role, LinkedHashMap::new, Collectors.toList()));
+        Map<String, ValueStore> own = new LinkedHashMap<>(); per.forEach((r, xs) -> own.put(r, ValueStore.from(xs)));
+        int filled = 0;
+        for (Candidate c : cs) {
+            String tail = !prefix.isEmpty() && c.template.startsWith(prefix) ? c.template.substring(prefix.length()) : c.template;
+            routes.stream().filter(x -> shape.apply(x).equals(shape.apply(tail))).findFirst().ifPresent(r -> c.fillAs = prefix + r); // 모양이 같은 화면 라우트의 파라미터 이름을 빌린다
+            String as = c.fillAs != null ? c.fillAs : c.template;
+            List<String> us = ValueStore.fillRoute(as, store, 3).stream().filter(u -> !u.isEmpty() && !u.equals(c.template)).map(u -> U.of(u, cfg.target).href()).toList();
+            if (!us.isEmpty()) { c.url = us.get(0); c.altUrls = us.subList(1, us.size()); filled++; }
+            own.forEach((r, st) -> ValueStore.fillRoute(as, st, 1).stream().filter(u -> !u.isEmpty() && !u.equals(c.template)).findFirst().ifPresent(u -> c.roleUrls.put(r, U.of(u, cfg.target).href())));
+        }
+        log("[normalize] 후보 " + cs.size() + "개 중 " + filled + "개를 기억한 값으로 채움");
+        if (cfg.discover.dictionaryProbe) {
+            List<Candidate> dc = Normalize.dictionary(inv, prefix, cfg.probe, cs.stream().map(c -> c.template).collect(Collectors.toSet()), cfg.target);
+            cs.addAll(dc);
+            log("[normalize] 사전 기반 숨은 경로 후보 " + dc.size() + "개");
+        }
+        return cs;
+    }
+
+    /** 권한 정보를 실은 것으로 보이는 요청 헤더 찾기: 이름(rank, role 등)과, 등급이 다른 계정끼리 값이 다른지로 */
+    static void privHeaders(List<Cfg.Role> roles) {
+        Map<String, Integer> lv = new HashMap<>(); roles.forEach(r -> lv.put(r.name, r.level));
+        Map<String, String> val = new LinkedHashMap<>(); Map<String, Integer> top = new HashMap<>();
+        Map<String, Map<String, Set<String>>> per = new LinkedHashMap<>();
+        for (Exchange x : exchanges) x.reqHeaders.forEach((k, v) -> {
+            int l = lv.getOrDefault(x.role, 0);
+            if (k.toLowerCase(Locale.ROOT).startsWith("x-") && has(PRIV, k) && (!top.containsKey(k) || l > top.get(k))) { top.put(k, l); val.put(k, v); }
+            if (lv.containsKey(x.role) && !has(STD, k) && !k.startsWith(":") && v.length() <= 200) per.computeIfAbsent(k, z -> new LinkedHashMap<>()).computeIfAbsent(x.role, z -> new HashSet<>()).add(v);
+        });
+        per.forEach((k, m) -> {
+            Map<Integer, String> byLv = new HashMap<>(); boolean okay = true; int n = 0;
+            for (var e : m.entrySet()) if (e.getValue().size() == 1) { n++; String v = e.getValue().iterator().next(), old = byLv.putIfAbsent(lv.get(e.getKey()), v); if (old != null && !old.equals(v)) okay = false; }
+            if (n < 2 || byLv.size() < 2 || !okay || new HashSet<>(byLv.values()).size() != byLv.size()) return;
+            log("[replay] 계정별로 값이 갈리는 헤더(권한 정보 추정): " + k);
+            val.putIfAbsent(k, byLv.get(Collections.max(byLv.keySet())));
+        });
+        cfg.privHeaders = val;
+        if (!val.isEmpty()) log("[replay] 권한성 헤더: " + val);
+    }
+
+    /** 삭제 단계: 앞(높은 권한부터 하위 항목 삭제, 두 바퀴) → 뒤(낮은 권한부터 나머지) */
+    static void destructive(List<Cfg.Role> roles, List<Exchange> extra) {
+        Set<String> answered = exchanges.stream().filter(x -> !x.method.equals("GET") && x.status > 0 && x.status < 400).map(x -> Crawl.apiKey(x.method, x.url)).collect(Collectors.toSet());
+        List<Cfg.Role> up = roles.stream().filter(r -> !r.disposable).sorted(Comparator.comparingInt(r -> r.level)).toList(), down = new ArrayList<>(up);
+        Collections.reverse(down);
+        java.util.function.Function<String, List<String>> dels = n -> crawls.stream().filter(c -> c.role.equals(n)).flatMap(c -> c.deferred.stream()).filter(d -> d.api != null).flatMap(d -> d.api.stream()).filter(k -> k.startsWith("DELETE ")).toList();
+        try (Session b = new Session(cfg)) {
+            for (int phase = 0; phase < 3; phase++) for (Cfg.Role role : phase < 2 ? down : up) {
+                Summary c = crawls.stream().filter(x -> x.role.equals(role.name) && x.ok).findFirst().orElse(null);
+                if (c == null) continue;
+                List<String> mine = dels.apply(role.name);
+                List<String> others = phase == 2 ? null : down.stream().filter(r -> r != role).flatMap(r -> dels.apply(r.name).stream()).filter(k -> !mine.contains(k)).toList();
+                new Destructive(cfg, role, extra, false, answered, others).run(b.browser, c, 0);
+            }
+        }
+    }
+}

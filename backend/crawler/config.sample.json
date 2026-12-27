@@ -1,0 +1,18 @@
+{
+  "target": "http://localhost:8088",
+  "scope": ["localhost:8088"],
+  "roles": [
+    { "name": "anonymous", "level": 0 },
+    { "name": "staff", "level": 1, "username": "직접 입력", "password": "직접 입력" },
+    { "name": "admin", "level": 3, "username": "직접 입력", "password": "직접 입력" }
+  ],
+  "login": { "url": null, "successNotUrlContains": "login" },
+  "outDir": "out",
+  "crawl": {
+    "maxPagesPerRole": 150, "maxActionsPerRole": 1200, "maxMinutesPerRole": 25, "parallelRoles": 4,
+    "denyUrlPatterns": ["/logout"], "dryRunDanger": true, "holdDeletes": true,
+    "destructivePhase": false, "disposableAccount": false
+  },
+  "discover": { "useKatana": false },
+  "replay": { "methods": ["GET", "HEAD"], "allowUnsafeMethods": false, "delayMs": 20 }
+}

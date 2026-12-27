@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- app과 crawler를 한 번에 빌드하는 묶음. 라이브러리 버전은 서로 섞지 않도록 각 모듈의 pom.xml에 따로 둔다 -->
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+	<modelVersion>4.0.0</modelVersion>
+	<groupId>com.pullkeeper</groupId>
+	<artifactId>backend</artifactId>
+	<version>0.0.1-SNAPSHOT</version>
+	<packaging>pom</packaging>
+	<modules>
+		<module>app</module>
+		<module>crawler</module>
+	</modules>
+</project>

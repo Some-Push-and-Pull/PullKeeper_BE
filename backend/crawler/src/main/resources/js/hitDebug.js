@@ -1,0 +1,1 @@
+(e) => { const r = e.getBoundingClientRect(); const h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return `${r.left|0},${r.top|0} ${r.width|0}x${r.height|0} hit=${h ? h.tagName + '.' + String(h.className).slice(0, 40) : 'null'} self=${h === e || e.contains(h)}`; }

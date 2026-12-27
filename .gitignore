@@ -1,0 +1,28 @@
+# 비밀값
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# 엔진 설정과 실행 결과. 비밀번호와 토큰이 그대로 들어 있다
+config.json
+config.*.json
+!config.sample.json
+backend/crawler/out/
+backend/crawler/runs/
+/results/
+
+# 빌드 결과
+target/
+node_modules/
+dist/
+*.tsbuildinfo
+*.log
+
+# 편집기와 OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db

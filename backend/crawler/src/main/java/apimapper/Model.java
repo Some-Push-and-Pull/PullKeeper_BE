@@ -1,0 +1,57 @@
+package apimapper;
+
+import com.fasterxml.jackson.annotation.*;
+import java.util.*;
+
+/** 단계 사이에 주고받는 자료 (JSON 필드 이름은 Node 판과 같다 → 같은 채점기로 비교할 수 있다) */
+public final class Model {
+    public static class Exchange {
+        public String role, page, action, method, url, resourceType, postData, resBody;
+        public Map<String, String> reqHeaders = Map.of(), resHeaders = Map.of();
+        public int status; public Boolean held; public long ts;
+        boolean isHeld() { return Boolean.TRUE.equals(held); }
+    }
+    /** 화면에서 찾은 누를 수 있는 요소 */
+    public static class Item { public String sig, text = "", ctx = "", type = "", tpl; public boolean inHeader, hasInner, inForm, popup; public double y; public int tplN; }
+    /** 크롤 중에는 누르지 않고 마지막 단계로 미뤄 둔 위험 버튼 */
+    public static class Deferred {
+        public String url, page, sig, text, ctx, kind; public double y; public boolean inHeader, selfDestroy; public Boolean learned; public Integer selIndex;
+        public List<String> prelude = new ArrayList<>(), api;
+    }
+    public static class Opener { public String page, url; public List<String> sigs = List.of(), alts = List.of(); }
+    public static class Write { final String method, url; final int status; Write(String m, String u, int s) { method = m; url = u; status = s; } }
+    public static class Summary {
+        public String role, reason, disposable; public boolean ok;
+        public List<String> pagesVisited = List.of(), pwPages = List.of();
+        public List<Deferred> deferred = List.of(); public List<Opener> openers = List.of();
+        public Map<String, String> screens = new LinkedHashMap<>();
+        public int actions, apiCalls, relogins, retries, hoverHits, shellSkips, blockedFixes, fileHits, dryRuns, learnedDanger, revisits, held, writes, writeFails, seconds;
+        public Integer selfDestroyClicked;
+    }
+    public static class Sample {
+        public String role, page, action, url, method, postData, resBody; public int status;
+        public Map<String, String> reqHeaders, resHeaders; @JsonIgnore public Map<String, String> rawReqHeaders = Map.of();
+    }
+    public static class ByRole { public int count; public Map<String, Integer> statuses = new LinkedHashMap<>(); public Set<String> urls = new LinkedHashSet<>(); }
+    public static class Endpoint {
+        public String key, method, template, origin, bodyKind; public boolean heldOnly;
+        public Collection<String> query = new LinkedHashSet<>(), body = new LinkedHashSet<>(), headers = new LinkedHashSet<>(), responseKeys = new LinkedHashSet<>(), concreteUrls = new LinkedHashSet<>();
+        public Map<String, Collection<String>> pages = new LinkedHashMap<>();
+        public Map<String, ByRole> byRole = new LinkedHashMap<>();
+        public List<Sample> samples = new ArrayList<>();
+    }
+    public static class Candidate { public String template, source, url, fillAs; public List<String> altUrls = List.of(); public Map<String, String> roleUrls = new LinkedHashMap<>(); public boolean dictionary, suffixed; }
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public static class Cell { public Boolean observed, sameShapeAsOwner, differs; public String result, bodySample, url; public Integer status, baseline; }
+    public static class Tamper { public String role, header, value, result; public int status; }
+    public static class Row { public String key, method, template, sampleUrl, sampleRole; public Map<String, Cell> roles = new LinkedHashMap<>(); public List<Tamper> tamper = new ArrayList<>(); public Boolean held, destructive; }
+    public static class ProbeRow { public String template, source, url; public Map<String, Cell> roles = new LinkedHashMap<>(); public boolean exists; }
+    public static class ReplayResult { public List<Row> results = new ArrayList<>(); public List<ProbeRow> probes = new ArrayList<>(); public String anyAuthRole; }
+    public static class Issue { public String severity, type, endpoint, role, url, detail; Issue() {} Issue(String s, String t, String e, String r, String u, String d) { severity = s; type = t; endpoint = e; role = r; url = u; detail = d; } }
+    public static class PathCand { public String path, kind; public List<String> from = new ArrayList<>(); }
+    public static class Discovered { public List<String> bundles = new ArrayList<>(), baseURLs = new ArrayList<>(); public List<PathCand> candidates = new ArrayList<>(); }
+    public static class Katana { public boolean available; public List<String> urls = List.of(); public String error; }
+    public static class DiscFile { public Discovered discovered = new Discovered(); public Katana katana = new Katana(); }
+    public static class WellKnown { public String path, contentType, sample; public int status, size; }
+    public static class Fp { public String target, server, poweredBy, type, strategy; public int status; public Map<String, String> securityHeaders = new LinkedHashMap<>(); public Map<String, Boolean> markers = new LinkedHashMap<>(); public List<String> scripts = new ArrayList<>(); public List<WellKnown> wellKnown = new ArrayList<>(); }
+}
