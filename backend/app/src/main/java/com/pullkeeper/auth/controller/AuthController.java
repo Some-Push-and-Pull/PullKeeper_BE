@@ -1,13 +1,19 @@
 package com.pullkeeper.auth.controller;
 
+import com.pullkeeper.auth.dto.LoginRequest;
 import com.pullkeeper.auth.dto.SignupRequest;
+import com.pullkeeper.auth.dto.TokenResponse;
 import com.pullkeeper.auth.service.AuthService;
+import com.pullkeeper.auth.service.IssuedTokens;
 import com.pullkeeper.common.response.ApiResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -29,5 +35,17 @@ public class AuthController {
 	public ApiResponse<Void> signup(@Valid @RequestBody SignupRequest request) {
 		authService.signup(request);
 		return ApiResponse.empty();
+	}
+
+	/** access token은 본문으로, refresh token은 쿠키로만 내려 줌 */
+	@Operation(summary = "AUTH-002 로그인")
+	@PostMapping("/login")
+	public ResponseEntity<ApiResponse<TokenResponse>> login(@Valid @RequestBody LoginRequest request,
+			HttpServletRequest servletRequest) {
+		IssuedTokens tokens = authService.login(request);
+		return ResponseEntity.ok()
+				.header(HttpHeaders.SET_COOKIE,
+						RefreshTokenCookie.issue(servletRequest, tokens.refreshToken()).toString())
+				.body(ApiResponse.ok(tokens.body()));
 	}
 }
