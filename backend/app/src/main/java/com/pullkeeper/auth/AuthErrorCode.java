@@ -12,7 +12,10 @@ import lombok.experimental.Accessors;
 public enum AuthErrorCode implements ErrorCode {
 
 	/** 이메일이 겹치는 것은 알리지 않으므로 아이디용만 둠 (1.2.2) */
-	LOGIN_ID_DUPLICATED(409, "이미 쓰는 아이디입니다.");
+	LOGIN_ID_DUPLICATED(409, "이미 쓰는 아이디입니다."),
+	/** 없는 아이디와 틀린 비밀번호를 구분하지 않음 (1.1.2) */
+	INVALID_CREDENTIALS(401, "아이디 또는 비밀번호가 올바르지 않습니다."),
+	ACCOUNT_LOCKED(423, "계정이 잠겼습니다. 15분 뒤에 다시 시도하세요.");
 
 	private final int status;
 	private final String message;

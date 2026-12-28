@@ -48,7 +48,7 @@ public class User {
 	@Column(length = 255, nullable = false)
 	private String passwordHash;
 
-	/** 마지막 로그인 */
+	/** 마지막 로그인. 실패 횟수와 잠금은 이 테이블이 아니라 Redis에 둔다 (1.1.2) */
 	@Column(secondPrecision = 0)
 	private LocalDateTime lastLoginAt;
 
@@ -61,9 +61,4 @@ public class User {
 	@UpdateTimestamp
 	@Column(secondPrecision = 0, nullable = false)
 	private LocalDateTime updatedAt;
-
-	/** 로그인 실패 횟수와 잠금은 이 테이블이 아니라 Redis에 둔다 (1.1.2) */
-	public void recordLogin() {
-		lastLoginAt = LocalDateTime.now();
-	}
 }

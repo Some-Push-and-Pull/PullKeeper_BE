@@ -20,6 +20,8 @@ spring:
   data.redis:
     host: ${SPRING_DATA_REDIS_HOST:localhost}
     port: ${SPRING_DATA_REDIS_PORT:16379}
+    # Redis가 꺼졌을 때 로그인 요청이 기본값인 60초 동안 멈추지 않게 한다
+    timeout: 2s
   jpa:
     # 테이블은 Flyway만 바꾼다. 엔티티와 테이블이 다르면 서버가 켜지지 않는다
     hibernate.ddl-auto: validate
@@ -33,6 +35,8 @@ jwt:
 
 app:
   cors.allowed-origins: ${CORS_ORIGINS:}
+  # refresh token 쿠키를 HTTPS에서만 보낸다. localhost는 http여도 된다
+  auth.refresh-cookie-secure: ${REFRESH_COOKIE_SECURE:true}
   # 로그인을 만들기 전까지 쓰는 임시 회원. 배포할 때 켜면 누구나 들어온다
   dev-user: ${DEV_USER:false}
   target-account-key: ${TARGET_ACCOUNT_KEY}
