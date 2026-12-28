@@ -48,4 +48,9 @@ public class ScreenLabel {
 	@UpdateTimestamp
 	@Column(secondPrecision = 0, nullable = false)
 	private LocalDateTime updatedAt;
+
+	public void rename(String name, Long userId) {
+		this.name = name;
+		updatedBy = userId;
+	}
 }
