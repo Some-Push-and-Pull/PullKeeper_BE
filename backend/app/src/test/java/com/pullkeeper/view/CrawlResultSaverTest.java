@@ -47,6 +47,7 @@ class CrawlResultSaverTest {
 	private String inventory;
 	private String crawls;
 	private String replay;
+	private String staff2;
 
 	@BeforeEach
 	void prepare() {
@@ -62,9 +63,10 @@ class CrawlResultSaverTest {
 		anonymous = role("anonymous", null);
 		String admin1 = "role1#" + account(admin);
 		String staff1 = "role2#" + account(staff);
-		String staff2 = "role2#" + account(staff);
+		String second = "role2#" + account(staff);
+		staff2 = "\"" + second + "\"";
 		String guest1 = "role3#" + account(guest);
-		snapshot = Map.of("roles", List.of(snapshot(admin, 1, admin1), snapshot(staff, 2, staff1, staff2),
+		snapshot = Map.of("roles", List.of(snapshot(admin, 1, admin1), snapshot(staff, 2, staff1, second),
 				snapshot(guest, 3, guest1), snapshot(anonymous, null)));
 
 		inventory = """
@@ -106,9 +108,9 @@ class CrawlResultSaverTest {
 				  {"template":"/api/health","source":"dictionary(child)","url":"http://sample.test:8080/api/health","exists":true,"roles":{"ADMIN1":{"result":"ALLOW"},"anonymous":{"result":"ALLOW"}}},
 				  {"template":"/api/ghost","source":"js-bundle","url":"http://sample.test:8080/api/ghost","exists":false,"roles":{}}]}
 				""";
-		inventory = named(inventory, admin1, staff1, staff2, guest1);
-		crawls = named(crawls, admin1, staff1, staff2, guest1);
-		replay = named(replay, admin1, staff1, staff2, guest1);
+		inventory = named(inventory, admin1, staff1, second, guest1);
+		crawls = named(crawls, admin1, staff1, second, guest1);
+		replay = named(replay, admin1, staff1, second, guest1);
 	}
 
 	@Test
@@ -143,6 +145,7 @@ class CrawlResultSaverTest {
 	@DisplayName("같은 역할에서 로그인에 실패한 계정의 허용은 판정에 넣지 않는다")
 	void ignoresAccountThatFailedToLogIn() throws Exception {
 		crawls = crawls.replace("\"ok\":true,\"pagesVisited\":[],", "\"ok\":false,\"pagesVisited\":[],");
+		inventory = inventory.replace("\"disposable\":{", staff2 + ":{");
 		assertThat(access(save(), "GET", "/api/admin/users", staff)).isEqualTo("FORBIDDEN - NONE");
 	}
 
