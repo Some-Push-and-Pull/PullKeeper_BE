@@ -25,6 +25,12 @@ spring:
     hibernate.ddl-auto: validate
     open-in-view: false
 
+jwt:
+  # 비어 있으면 DEV_USER를 켠 서버만 임시 키로 켜진다
+  secret: ${JWT_SECRET:}
+  # access token의 유효 시간. 15분. 로컬에서 늘리려면 .env에 JWT_ACCESS_EXPIRATION을 적는다
+  access-expiration: ${JWT_ACCESS_EXPIRATION:900000}
+
 app:
   cors.allowed-origins: ${CORS_ORIGINS:}
   # 로그인을 만들기 전까지 쓰는 임시 회원. 배포할 때 켜면 누구나 들어온다

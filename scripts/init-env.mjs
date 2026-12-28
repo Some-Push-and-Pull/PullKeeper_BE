@@ -6,6 +6,7 @@ const root = new URL('../', import.meta.url);
 const secrets = {
   MYSQL_PASSWORD: randomBytes(18).toString('hex'),
   TARGET_ACCOUNT_KEY: randomBytes(32).toString('base64'),
+  JWT_SECRET: randomBytes(32).toString('base64'),
 };
 let text = readFileSync(new URL('.env.example', root), 'utf8');
 for (const [name, value] of Object.entries(secrets)) text = text.replace(new RegExp(`^${name}=$`, 'm'), `${name}=${value}`);
