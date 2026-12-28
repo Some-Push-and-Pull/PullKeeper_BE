@@ -1,0 +1,2 @@
+# 테스트에서만 쓰는 더미 키. .env가 없어도 테스트가 돌게 함
+jwt.secret: test-only-dummy-key-0123456789-abcdef
