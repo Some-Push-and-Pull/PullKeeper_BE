@@ -24,9 +24,11 @@ final class Destructive extends Crawl {
     private static int depthOf(Deferred d) { return d.api.stream().mapToInt(k -> k.split("/", -1).length).max().orElse(0); }
     private boolean want(Deferred d) {
         if (childFirst != null) return d.kind.equals("delete") && d.api != null && !d.api.isEmpty() && d.api.stream().allMatch(k -> k.startsWith("DELETE ") && !has(rx("user|account|member"), k)) && !known(d) && !blocked(d);
-        return consume == d.kind.equals("consume");
+        return consume == d.kind.equals("consume") && !has(PAY_TEXT, d.text); // 결제는 실행하지 않는다. 내용은 모의 실행에서 이미 기록했다
     }
-    private boolean fits(Item it) { boolean dg = danger(it.text); return consume ? consume(it.text) && !dg : dg; }
+    private boolean fits(Item it) { boolean dg = danger(it.text); return consume ? consume(it.text) && !dg : dg && !has(PAY_TEXT, it.text); }
+    /** 누르면 데이터가 없어지는 버튼. DELETE 가 아니어도 도구가 만든 데이터에만 보낸다 */
+    static final Pattern PURGE_TEXT = rx("삭제|제거|초기화|delete|remove|reset|destroy|purge|erase"), PAY_TEXT = rx("결제|환불|payment|purchase|refund|checkout|(?<![a-z])pay(?![a-z])");
 
     /** 글자가 조금 바뀐 같은 버튼 찾기 ('방금' → '8분 전'): 같은 태그이고 낱말이 60% 이상 겹치는 것 중 가장 비슷한 것 */
     static Item similar(List<Item> items, String sig, boolean lastWord) {
@@ -44,10 +46,11 @@ final class Destructive extends Crawl {
 
     private void record(Request req) {
         try {
-            if (!inScope(req.url(), cfg.scope) || isAsset(req.url())) return;
+            if (!Guard.apiScope(req.url(), cfg) || isAsset(req.url())) return;
             Response res = req.response();
             if (res == null || !apiLike(req, res, cfg.apiPrefix)) return;
             String body = bodyText(res);
+            learn(req, res, body);
             state.reqCount++;
             if (!req.method().equals("GET")) {
                 state.writes.add(new Write(req.method(), req.url(), res.status()));
@@ -62,6 +65,11 @@ final class Destructive extends Crawl {
         List<Item> same = all.stream().filter(it -> !(Boolean.FALSE.equals(inHeader) && it.inHeader) && classOf(it.sig).equals(cls)).toList();
         List<Item> near = ctx == null ? List.of() : same.stream().filter(it -> classOf(it.ctx == null ? "" : it.ctx).equals(classOf(ctx))).toList();
         List<Item> o = new ArrayList<>(near); same.stream().filter(it -> !near.contains(it)).forEach(o::add);
+        if (!consume && o.size() > 1) { // 도구가 넣은 값이 보이는 행부터
+            Map<String, Boolean> made = new HashMap<>();
+            for (Item it : o.subList(0, Math.min(30, o.size()))) made.put(it.sig, or(() -> (Boolean) el(it.sig).evaluate("(e, q) => /apimapper/i.test((e.closest(q) || e).innerText || '')", ROWLIKE), false));
+            o.sort(Comparator.comparing(it -> !made.getOrDefault(it.sig, false)));
+        }
         return skip < o.size() ? o.get(skip) : null;
     }
     private boolean press(String url, String pageName, String cls, List<String> prelude, String ctx, Boolean inHeader, int skip) {
@@ -83,6 +91,10 @@ final class Destructive extends Crawl {
         if (target == null && skip == 0 && !consume) target = similar(items.stream().filter(it -> !selfDestroy(it.text) && !(Boolean.FALSE.equals(inHeader) && it.inHeader)).toList(), cls, true);
         if (target == null) return false;
         state.action = tag + ":" + target.text;
+        Guard.Who who = Guard.who(context); who.purge = has(PURGE_TEXT, target.text);
+        try { return pressed(target); } finally { who.purge = false; }
+    }
+    private boolean pressed(Item target) {
         click(target, 2500); settle(page);
         Locator dlg = topDialog();
         if (cnt(dlg) > 0 && cnt(dlg.locator("input[type=password]")) == 0) { // 확인 모달 (비밀번호를 묻는 모달은 건드리지 않음)
@@ -122,7 +134,7 @@ final class Destructive extends Crawl {
         List<Deferred> todo = all.stream().filter(d -> !d.selfDestroy && want(d)).toList();
         if (todo.isEmpty()) return 0;
         context = browser.newContext(ctxOpts(true));
-        scopeGuard(context, cfg); context.setDefaultTimeout(5000);
+        Guard.Who who = scopeGuard(context, cfg); who.role = role; who.deletePhase = true; who.onBlocked = this::hold; who.onRedirect = this::holdRedirect; context.setDefaultTimeout(5000);
         state.action = tag; stamp();
         context.onRequestFinished(this::record);
         page = Auth.login(context, cfg, role).page();
@@ -153,10 +165,11 @@ final class Destructive extends Crawl {
             done.add(k);
             if (known(d)) continue;
             if (d.kind.equals("select")) { if (pressSelect(d)) n++; continue; }
-            for (int skip = 0; skip < (childFirst != null ? 4 : 1); skip++) { // 앞 단계: 삭제 요청이 안 나가면 같은 종류의 다음 항목
+            for (int skip = 0; skip < (consume ? 1 : 4); skip++) { // 삭제 요청이 안 나갔거나 원래 있던 데이터라 막혔으면 같은 종류의 다음 항목
+                int held0 = state.held, writes0 = state.writes.size();
                 if (!press(d.url, d.page, classOf(d.sig), d.prelude, d.ctx, d.inHeader, skip)) break;
                 n++;
-                if (known(d)) break;
+                if (known(d) || childFirst == null && (state.held == held0 || state.writes.size() > writes0)) break;
             }
         }
         // 2차: 누른 뒤 새로 생긴 버튼 (정지 → 정지 해제 등). 새로 생기는 게 없을 때까지 최대 3바퀴

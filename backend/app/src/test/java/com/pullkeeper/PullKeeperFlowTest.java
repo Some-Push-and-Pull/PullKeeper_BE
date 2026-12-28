@@ -193,6 +193,7 @@ class PullKeeperFlowTest {
 		JsonNode run = crawl(me, id, confirmed("SAFE", "http://localhost:9/ok"));
 		assertThat(run.get("status").asString()).isEqualTo("DONE");
 		assertThat(run.get("progress").get("phase").asString()).isEqualTo("crawl");
+		assertThat(run.get("blockedHosts").toString()).contains("fonts.example.com", "\"count\":2");
 		assertThat(run.get("progress").get("roles").toString())
 				.contains("\"WAITING\"", "\"RUNNING\"", "\"DONE\"", "\"screenCount\":7");
 
@@ -202,8 +203,11 @@ class PullKeeperFlowTest {
 		assertThat(config.get("roles")).hasSize(3);
 		assertThat(config.get("roles").get(0).get("level").asInt()).isEqualTo(2);
 		assertThat(config.get("roles").get(0).get("password").asString()).isEqualTo("같은비번");
-		assertThat(config.get("crawl").get("denyUrlPatterns").get(1).asString()).isEqualTo("http://localhost:9/admin/");
-		assertThat(config.get("crawl").get("submitForms").asBoolean()).isFalse();
+		// 안전 모드는 엔진이 조회만 보내게 하고, 폼은 눌러서 막은 요청을 기록하게 한다
+		assertThat(config.get("crawl").get("readOnly").asBoolean()).isTrue();
+		assertThat(config.get("crawl").get("submitForms").asBoolean()).isTrue();
+		assertThat(config.get("crawl").get("excludedPaths").get(0).asString()).isEqualTo("/admin/*");
+		assertThat(config.get("crawl").get("destructivePhase").asBoolean()).isFalse();
 		assertThat(config.get("replay").get("allowUnsafeMethods").asBoolean()).isFalse();
 		// 역할의 이름과 직급 순서, 계정 별칭은 남기고 비밀번호는 남기지 않는다
 		long runId = run.get("crawlRunId").asLong();

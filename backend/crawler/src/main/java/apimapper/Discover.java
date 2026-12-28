@@ -79,6 +79,7 @@ final class Discover {
     }
     static Katana katana(Cfg cfg) {
         Katana k = new Katana();
+        if (!cfg.excluded.isEmpty()) { log("[discover] katana 는 제외 범위를 지키지 못해 쓰지 않음"); return k; }
         try { new ProcessBuilder("katana", "-version").redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start().waitFor(); }
         catch (Exception e) { log("[discover] katana 없음 → 건너뜀 (설치하면 자동 사용)"); return k; }
         k.available = true;

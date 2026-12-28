@@ -6,7 +6,7 @@ import java.util.*;
 /** 단계 사이에 주고받는 자료 (JSON 필드 이름은 Node 판과 같다 → 같은 채점기로 비교할 수 있다) */
 public final class Model {
     public static class Exchange {
-        public String role, page, action, method, url, resourceType, postData, resBody;
+        public String role, page, action, method, url, resourceType, postData, resBody, blockReason;
         public Map<String, String> reqHeaders = Map.of(), resHeaders = Map.of();
         public int status; public Boolean held; public long ts;
         boolean isHeld() { return Boolean.TRUE.equals(held); }
@@ -29,7 +29,7 @@ public final class Model {
         public Integer selfDestroyClicked;
     }
     public static class Sample {
-        public String role, page, action, url, method, postData, resBody; public int status;
+        public String role, page, action, url, method, postData, resBody, blockReason; public int status;
         public Map<String, String> reqHeaders, resHeaders; @JsonIgnore public Map<String, String> rawReqHeaders = Map.of();
     }
     public static class ByRole { public int count; public Map<String, Integer> statuses = new LinkedHashMap<>(); public Set<String> urls = new LinkedHashSet<>(); }
