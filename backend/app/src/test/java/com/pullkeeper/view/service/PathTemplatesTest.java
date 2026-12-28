@@ -29,4 +29,15 @@ class PathTemplatesTest {
 		assertThat(PathTemplates.commonPrefix(List.of())).isEmpty();
 		assertThat(PathTemplates.folderPath("/api/health", PathTemplates.commonPrefix(List.of("/api/health")))).isEqualTo("/health");
 	}
+
+	@Test
+	@DisplayName("요청 주소를 엔진과 같은 규칙으로 경로 틀로 바꾼다")
+	void convertsUrlLikeEngine() {
+		assertThat(PathTemplates.fromUrl("http://sample.test:8080/api/documents/3/versions?page=1")).isEqualTo("/api/documents/{id}/versions");
+		assertThat(PathTemplates.fromUrl("http://sample.test/api/files/00fc0915-3c05-403c-adc2-f9d10f88896f")).isEqualTo("/api/files/{uuid}");
+		assertThat(PathTemplates.fromUrl("http://sample.test/api/days/2026-12-28")).isEqualTo("/api/days/{date}");
+		assertThat(PathTemplates.fromUrl("http://sample.test/api/share/0123456789abcdef")).isEqualTo("/api/share/{hash}");
+		assertThat(PathTemplates.fromUrl("http://sample.test/api/reset/abcdefghijklmnopqrst1")).isEqualTo("/api/reset/{token}");
+		assertThat(PathTemplates.fromUrl("http://sample.test")).isEqualTo("/");
+	}
 }
