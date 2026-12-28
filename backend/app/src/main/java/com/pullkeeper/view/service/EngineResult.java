@@ -8,7 +8,7 @@ record EngineResult(List<Api> apis, List<Crawl> crawls, Replay replay) {
 
 	/** inventory.json 한 줄. key는 "GET /api/documents/{id}" 모양 */
 	record Api(String key, String method, String origin, String template, List<String> query, List<String> body,
-			List<String> headers, Map<String, ByRole> byRole, List<Sample> samples) {
+			List<String> headers, Boolean probed, Map<String, ByRole> byRole, List<Sample> samples) {
 		Api {
 			query = orEmpty(query);
 			body = orEmpty(body);

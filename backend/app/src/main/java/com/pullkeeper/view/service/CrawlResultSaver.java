@@ -139,7 +139,9 @@ public class CrawlResultSaver {
 		for (EngineResult.Api api : result.apis()) {
 			Found f = new Found(api.method(), api.origin(), api.template());
 			found.put(api.key(), f);
-			f.sources().add(CollectSource.BROWSER);
+			// 엔진이 주소를 짐작해 찾은 API도 목록에 들어 있음. 화면이 부른 것이 아니라 호출한 역할에서 제외
+			boolean probed = Boolean.TRUE.equals(api.probed());
+			f.sources().add(probed ? CollectSource.PROBE : CollectSource.BROWSER);
 			f.params().addNames(ParamLocation.QUERY, api.query());
 			f.params().addNames(ParamLocation.BODY, api.body());
 			f.params().addNames(ParamLocation.HEADER, api.headers());
@@ -150,7 +152,7 @@ public class CrawlResultSaver {
 			});
 			api.byRole().forEach((name, observed) -> {
 				// 로그인에 실패한 계정이 로그인 화면에서 부른 API는 그 역할이 부른 것이 아님
-				if (!failedNames.contains(name)) {
+				if (!probed && !failedNames.contains(name)) {
 					roles.find(name).ifPresent(role -> {
 						f.callers().add(role);
 						if (observed.statuses().keySet().stream().anyMatch(status -> status.matches("2\\d\\d"))) {
