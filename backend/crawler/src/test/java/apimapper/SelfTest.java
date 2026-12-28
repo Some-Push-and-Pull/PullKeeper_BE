@@ -65,6 +65,41 @@ public class SelfTest {
         System.out.println("ok 비밀번호 가리기");
     }
 
+    static Util.Res res(int st, String body, String... h) {
+        Map<String, List<String>> m = new LinkedHashMap<>();
+        for (int i = 0; i < h.length; i += 2) m.computeIfAbsent(h[i], k -> new ArrayList<>()).add(h[i + 1]);
+        return new Util.Res(st, m, body);
+    }
+    static Model.Fp tech(Util.Res root, Util.Res err, String... scripts) { var f = new Model.Fp(); f.scripts.addAll(List.of(scripts)); TechStack.identify(f, root, err); return f; }
+    static String names(Model.Fp f) { return String.join(",", f.techStack.stream().map(t -> t.kind + "=" + t.name).toList()); }
+    static final Util.Res NONE = res(0, "");
+    static void stack() throws Exception {
+        String root = "<div id=\"root\"></div>", ng = "<app-root></app-root><script src=\"main.js\" type=\"module\"></script>";
+        // PushMe 모양. 버전을 알려 주는 헤더가 없어도 Spring 까지는 안다
+        String[] spring = {"vary", "Origin", "vary", "Access-Control-Request-Method", "vary", "Access-Control-Request-Headers", "x-xss-protection", "0"};
+        eq(names(tech(res(200, root, "server", "nginx/1.18.0"), res(401, "{}", spring), "/assets/index-CSDLbxnF.js")), "frontend=React,backend=Java/Spring,webServer=nginx,buildTool=Vite");
+        var f = tech(res(200, root, "server", "nginx/1.18.0"), res(404, "<h1>Whitelabel Error Page</h1>", "server", "nginx/1.18.0", "set-cookie", "JSESSIONID=secret; Path=/"));
+        eq(names(f), "frontend=React,backend=Spring Boot,webServer=nginx"); eq(f.techStack.get(1).evidence.size(), 2); eq(f.techStack.toString().contains("secret") || f.techStack.get(1).evidence.toString().contains("secret"), false);
+        eq(f.versionLeaks.size(), 1); eq(f.versionLeaks.get(0).value, "nginx/1.18.0"); eq(tech(res(200, "", "server", "nginx"), NONE).versionLeaks.size(), 0);
+        // Juice Shop 모양. type=module 만으로 Vite 라고 하지 않는다
+        eq(names(tech(res(200, ng), res(500, "<title>Error: Unexpected path: /api/x</title><h1>OWASP Juice Shop (Express ^4.21.0)</h1>"), "main.js")), "frontend=Angular,backend=Express");
+        eq(names(tech(res(200, ""), res(404, "<pre>Cannot GET /api/x</pre>"))), "backend=Express");
+        eq(names(tech(res(200, ""), res(404, "{\"detail\":\"Not Found\"}"))), "backend=FastAPI"); eq(names(tech(res(200, ""), res(404, "{\"detail\":\"Not found.\"}"))), "backend=백엔드 미식별");
+        eq(names(tech(res(200, "", "set-cookie", "csrftoken=a", "set-cookie", "x=1"), NONE)), "backend=Django"); eq(names(tech(res(200, "", "set-cookie", "PHPSESSID=a"), NONE)), "backend=PHP");
+        eq(names(tech(res(200, "<script id=\"__NEXT_DATA__\"></script><div id=\"root\">"), NONE, "/_next/static/a.js")), "frontend=Next.js,backend=백엔드 미식별"); eq(names(tech(res(200, ""), NONE, "/_nuxt/a.js")), "frontend=Nuxt,backend=백엔드 미식별");
+        eq(names(tech(res(200, "<meta content='Hugo 0.120.4' name='generator'>"), NONE)), "backend=백엔드 미식별,buildTool=Hugo");
+        eq(names(tech(res(200, "Cannot GET /x"), res(200, "Cannot GET /x"))), "backend=백엔드 미식별"); // 첫 화면과 같은 응답은 오류 페이지가 아니다
+
+        // 오류 페이지 요청은 한 번만, 제외 범위에 있으면 보내지 않는다
+        List<String> calls = Collections.synchronizedList(new ArrayList<>());
+        var s = srv(x -> { calls.add(x.getRequestMethod() + " " + x.getRequestURI()); send(x, x.getRequestURI().getPath().equals("/") ? 200 : 404, "Cannot GET /"); });
+        Cfg c = new Cfg(); c.target = "http://127.0.0.1:" + s.getAddress().getPort() + "/"; c.scope = List.of("127.0.0.1"); c.discover.probeWellKnown = false; Guard.active = c;
+        Discover.fingerprint(c); eq(calls, List.of("GET /", "GET " + TechStack.MISSING_PATH));
+        calls.clear(); c.excluded = Guard.rules(List.of("/api/*")); eq(Discover.fingerprint(c).errorPage, null); eq(calls, List.of("GET /"));
+        Guard.active = null; s.stop(0);
+        System.out.println("ok 기술 스택 식별과 추가 요청 횟수");
+    }
+
     public static void main(String[] a) throws Exception {
         eq(sim(List.of("보낸 쪽지함", "사원2 8분 전 자동 입력 본문", "팀장1 8분 전 회의 안내"), "사원2 방금 자동 입력 본문", false), "사원2 8분 전 자동 입력 본문");
         eq(sim(List.of("개발팀 삭제", "apimapper-test (수정) 수정", "apimapper-test (수정) 삭제"), "apimapper-test 삭제", true), "apimapper-test (수정) 삭제");
@@ -77,6 +112,7 @@ public class SelfTest {
 
         guard();
         mask();
+        stack();
 
         AtomicInteger hits = new AtomicInteger();
         var out = srv(x -> { hits.incrementAndGet(); send(x, 200, "outside"); });
