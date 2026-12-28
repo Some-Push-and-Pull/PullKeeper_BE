@@ -157,10 +157,10 @@ class CrawlResultSaverTest {
 	}
 
 	@Test
-	@DisplayName("도착해서 찍은 화면만 진입으로 적고, 열어 보기만 한 화면은 미확인으로 남긴다")
-	void separatesTriedFromEntered() throws Exception {
+	@DisplayName("진입 판정이 없으므로 모두 미확인과 이유로 적고, 사진이 있으면 경로를 남긴다")
+	void leavesScreenAccessUnknown() throws Exception {
 		save();
-		assertThat(view("/admin", ADMIN)).isEqualTo("ENTERED null screens/role1#11/admin.jpg");
+		assertThat(view("/admin", ADMIN)).isEqualTo("UNKNOWN 사진은 있지만 진입 여부를 아직 판정하지 않음 screens/role1#11/admin.jpg");
 		assertThat(view("/admin", STAFF)).isEqualTo("UNKNOWN 열었지만 도착을 확인하지 못함 null");
 		assertThat(view("/documents/{id}", STAFF)).isEqualTo("UNKNOWN 이 역할로 열지 않음 null");
 		assertThat(view("/", GUEST)).isEqualTo("UNKNOWN 로그인 실패 null");
@@ -171,7 +171,8 @@ class CrawlResultSaverTest {
 	void rejectsBadResult() {
 		String good = replay;
 		replay = good.replace("ERROR_5XX", "SOMETHING_NEW");
-		assertThatThrownBy(this::save).isInstanceOf(IllegalStateException.class).hasMessageContaining("SOMETHING_NEW");
+		assertThatThrownBy(this::save).isInstanceOf(IllegalStateException.class).hasMessageContaining("SOMETHING_NEW")
+				.hasMessageContaining("GET /api/admin/users");
 		replay = good;
 		crawls = crawls.replace("screens/anonymous/root.jpg", "../../secret.jpg");
 		assertThatThrownBy(this::save).isInstanceOf(IllegalStateException.class).hasMessageContaining("결과 폴더 밖");
