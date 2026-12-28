@@ -169,6 +169,7 @@ public final class Main {
         String prefix = Normalize.guessApiPrefix(all);
         List<Endpoint> noise = all.stream().filter(e -> isNoise(e, prefix)).toList();
         if (!noise.isEmpty()) log("[normalize] 가짜 화면에서 나온 잡음 엔드포인트 " + noise.size() + "개 제외: " + noise.stream().map(e -> e.key).collect(Collectors.joining(", ")));
+        dropFakeScreens(noise, prefix);
         List<Endpoint> inv = all.stream().filter(e -> !isNoise(e, prefix)).toList();
         List<Candidate> cands = candidates(inv, df, prefix);
         log("[normalize] 엔드포인트 " + inv.size() + "개 (호출 " + exchanges.size() + "건), API 접두사=" + (prefix.isEmpty() ? "-" : prefix) + ", 미관찰 후보 " + cands.size() + "개");
@@ -178,7 +179,7 @@ public final class Main {
         if (rp == null || !"report".equals(only) && !"destructive".equals(only)) {
             Progress.stage("replay");
             rp = new Replay(cfg, roles, Replay.freshAuth(cfg, roles)).run(inv, cands);
-            writeJson(f("04-replay.json"), rp);
+            writeJson(f("04-replay.json"), rp); writeJson(f("04-probe-exchanges.json"), rp.probeExchanges);
         }
         if (cfg.apiPrefix.isEmpty()) cfg.apiPrefix = prefix;
         List<Exchange> late = new ArrayList<>();
@@ -204,6 +205,10 @@ public final class Main {
         }
         Set<String> keys = inv.stream().map(e -> e.key).collect(Collectors.toSet());
         rp.results.removeIf(r -> !keys.contains(r.key));
+        // 주소를 짐작해 확인한 API 도 요청과 응답을 넣어 목록에 더한다. 화면이 부른 것이 아니므로 화면 연결은 비워 둔다
+        List<Endpoint> found = Normalize.buildInventory(readJson(f("04-probe-exchanges.json"), XS, List.of())).stream().filter(e -> !keys.contains(e.key)).toList();
+        found.forEach(e -> { e.probed = true; e.pages.clear(); });
+        if (!found.isEmpty()) { inv = new ArrayList<>(inv); inv.addAll(found); inv.sort((a, b) -> { int c = lc(a.template, b.template); return c != 0 ? c : lc(a.method, b.method); }); }
         Progress.stage("report");
         List<Issue> issues = Replay.findIssues(roles, inv, rp);
         Path report = Report.write(cfg, fp, df.discovered, df.katana, crawls, inv, rp, issues, roles, prefix);
@@ -213,6 +218,18 @@ public final class Main {
         Progress.done(Map.of("seconds", sec(t0), "endpoints", inv.size(), "issues", Map.of("high", hi, "medium", md)));
     }
     private static long sec(long t0) { return Math.round((System.currentTimeMillis() - t0) / 1000.0); }
+
+    /** API 주소를 화면처럼 연 가짜 화면은 캡처도 지운다 */
+    static void dropFakeScreens(List<Endpoint> noise, String prefix) {
+        int n = 0;
+        for (Endpoint e : noise) for (Summary c : crawls) for (String p : List.copyOf(c.screens.keySet())) {
+            if (!(prefix + p.split("\\?", 2)[0]).equals(e.template)) continue;
+            String file = c.screens.remove(p); n++;
+            if (!c.screens.containsValue(file)) ok(() -> { try { Files.deleteIfExists(f(file)); } catch (java.io.IOException x) { throw new RuntimeException(x); } });
+            c.notFound = new ArrayList<>(c.notFound); c.notFound.add(p);
+        }
+        if (n > 0) { log("[normalize] API 주소를 화면처럼 연 캡처 " + n + "장 삭제"); writeJson(f("03-crawls.json"), crawls); }
+    }
 
     /** 가짜 화면 제거: JS 에서 뽑은 경로를 화면 주소로 열었을 때 SPA 가 경로 이름을 ID 로 착각해 부른 API */
     static boolean isNoise(Endpoint e, String prefix) {
