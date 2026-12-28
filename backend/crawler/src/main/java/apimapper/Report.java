@@ -79,7 +79,7 @@ final class Report {
         try (var in = Report.class.getResourceAsStream("/report.css")) { css = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8); }
         String html = "<!DOCTYPE html><html lang=\"ko\"><head><meta charset=\"utf-8\"><title>API 수집·권한 매트릭스: " + esc(cfg.target) + "</title><style>" + css + "</style></head><body><h1>API 자동 수집 · 권한 매트릭스</h1><div class=\"muted\">" + esc(cfg.target) + " · " + iso() + " · Java 엔진</div>"
                 + "<div class=\"kpi\"><div><b>" + inv.size() + "</b>관찰된 엔드포인트</div><div><b>" + tree.size() + "</b>화면(URL 템플릿)</div><div><b>" + rp.probes.stream().filter(p -> p.exists).count() + "</b>숨은 API 후보</div><div><b>" + sev.apply("high") + "</b>high</div><div><b>" + sev.apply("medium") + "</b>medium</div><div><b>" + sev.apply("info") + "</b>info</div></div>"
-                + "<h2>1. 사이트 판별</h2><div>유형: <b>" + esc(fp.type) + "</b> · 서버: " + esc(fp.server == null ? "-" : fp.server) + " · API 접두사 추정: <code>" + esc(prefix.isEmpty() ? "-" : prefix) + "</code> · 전략: " + esc(fp.strategy) + "</div><div class=\"muted\">공개 경로: " + fp.wellKnown.stream().map(w -> esc(w.path) + "(" + w.status + ")").collect(Collectors.joining(", ")) + " · JS 번들 " + disc.bundles.size() + "개에서 경로 문자열 " + disc.candidates.size() + "개 · katana " + (kat.available ? kat.urls.size() + "개 URL" : "미설치") + "</div>"
+                + "<h2>1. 사이트 판별</h2><div>유형: <b>" + esc(fp.type) + "</b> · 서버: " + esc(fp.server == null ? "-" : fp.server) + " · API 접두사 추정: <code>" + esc(prefix.isEmpty() ? "-" : prefix) + "</code> · 전략: " + esc(fp.strategy) + "</div><ul>" + techRows(fp) + "</ul><div class=\"muted\">공개 경로: " + fp.wellKnown.stream().map(w -> esc(w.path) + "(" + w.status + ")").collect(Collectors.joining(", ")) + " · JS 번들 " + disc.bundles.size() + "개에서 경로 문자열 " + disc.candidates.size() + "개 · katana " + (kat.available ? kat.urls.size() + "개 URL" : "미설치") + "</div>"
                 + "<h2>2. 권한별 크롤 결과</h2><table><tr><th>권한</th><th>로그인</th><th>방문 화면</th><th>클릭/입력</th><th>캡처 API 호출</th><th>시간</th></tr>" + crawlRows + "</table>"
                 + "<h2>3. 권한 이상 징후 (" + issues.size() + ")</h2><table><tr><th>심각도</th><th>유형</th><th>엔드포인트</th><th>권한</th><th>근거</th></tr>" + issueRows + "</table>"
                 + "<h2>4. 권한 매트릭스</h2><div class=\"muted\">● = 그 권한의 화면 크롤에서 실제 호출됨 · 칸 값 = 그 권한의 토큰으로 재호출한 결과 · 경로를 누르면 파라미터와 req/res 샘플</div><table><tr><th>메서드</th><th>경로</th>" + th + "</tr>" + mx + "</table>"
@@ -87,6 +87,11 @@ final class Report {
                 + "<h2>6. 화면에서 호출되지 않은 후보</h2><table><tr><th>경로</th><th>출처</th>" + th + "</tr>" + probeRows + "</table></body></html>";
         Files.writeString(out.resolve("report.html"), Mask.text(html));
         return out.resolve("report.html");
+    }
+    private static String techRows(Fp fp) {
+        Map<String, String> kinds = Map.of(TechStack.FRONTEND, "프론트엔드", TechStack.BACKEND, "백엔드", TechStack.WEB_SERVER, "웹 서버", TechStack.BUILD_TOOL, "빌드 도구");
+        return fp.techStack.stream().map(t -> "<li>" + esc(kinds.getOrDefault(t.kind, t.kind)) + ": <b>" + esc(t.name) + "</b>" + (t.evidence.isEmpty() ? "" : " <span class=\"muted\">" + esc(String.join(" · ", t.evidence)) + "</span>") + "</li>").collect(Collectors.joining())
+                + fp.versionLeaks.stream().map(l -> "<li>버전 노출(취약 후보): <code>" + esc(l.header + ": " + l.value) + "</code> <span class=\"muted\">" + esc(l.where) + "</span></li>").collect(Collectors.joining());
     }
     private static String dash(Collection<String> c) { return c.isEmpty() ? "-" : String.join(", ", c); }
 }
