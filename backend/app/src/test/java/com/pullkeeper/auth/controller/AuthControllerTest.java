@@ -27,12 +27,20 @@ class AuthControllerTest {
 		MockHttpServletRequest servletRequest = new MockHttpServletRequest();
 		servletRequest.setContextPath("/api");
 
-		ResponseEntity<ApiResponse<TokenResponse>> response = new AuthController(service).login(request, servletRequest);
+		ResponseEntity<ApiResponse<TokenResponse>> response =
+				new AuthController(service, new RefreshTokenCookie(true)).login(request, servletRequest);
 
 		assertThat(response.getStatusCode().value()).isEqualTo(200);
 		assertThat(response.getBody()).isEqualTo(ApiResponse.ok(body));
 		assertThat(response.getHeaders().getFirst(HttpHeaders.SET_COOKIE).split("; "))
 				.contains("pk_refresh=dummy-refresh", "Path=/api/auth", "Max-Age=1209600", "Secure", "HttpOnly",
 						"SameSite=Strict");
+	}
+
+	@Test
+	@DisplayName("설정으로 Secure만 끌 수 있고 나머지 보호는 그대로다")
+	void secureCanBeTurnedOff() {
+		assertThat(new RefreshTokenCookie(false).issue(new MockHttpServletRequest(), "dummy-refresh").toString().split("; "))
+				.contains("HttpOnly", "SameSite=Strict").doesNotContain("Secure");
 	}
 }
