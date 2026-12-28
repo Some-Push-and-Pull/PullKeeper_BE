@@ -46,6 +46,12 @@ final class RunRoles {
 		return Optional.ofNullable(mark < 0 ? anonymous : byAccount.get(engineName.substring(mark + 1)));
 	}
 
+	/** 보낸 계정 번호. 비로그인은 빈 값 */
+	Long accountId(String engineName) {
+		int mark = engineName.lastIndexOf('#');
+		return mark < 0 ? null : Long.valueOf(engineName.substring(mark + 1));
+	}
+
 	private static long number(Object value) {
 		return ((Number) value).longValue();
 	}
