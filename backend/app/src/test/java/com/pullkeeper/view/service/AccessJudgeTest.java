@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 /** 역할별 권한 판정 규칙 (3.7.3, C.6의 표) */
 class AccessJudgeTest {
 
+	private static final String API = "GET /api/documents/{id}";
 	private static final Access ALLOWED = new Access(AccessResult.ALLOWED, null);
 	private static final Access FORBIDDEN = new Access(AccessResult.FORBIDDEN, null);
 	private static final Access UNAUTHORIZED = new Access(AccessResult.UNAUTHORIZED, null);
@@ -26,17 +27,18 @@ class AccessJudgeTest {
 	@Test
 	@DisplayName("엔진 결과를 명세의 표대로 바꾸고, 모르는 값은 예외로 알린다")
 	void convertsEngineResult() {
-		assertThat(AccessJudge.convert("ALLOW")).isEqualTo(ALLOWED);
-		assertThat(List.of("DENY_401", "DENY_REDIRECT")).allMatch(r -> AccessJudge.convert(r).equals(UNAUTHORIZED));
-		assertThat(List.of("DENY_403", "DENY_BODY")).allMatch(r -> AccessJudge.convert(r).equals(FORBIDDEN));
-		assertThat(AccessJudge.convert("NOT_FOUND")).isEqualTo(unknown(UnknownReason.NOT_FOUND));
+		assertThat(AccessJudge.convert(API, "ALLOW")).isEqualTo(ALLOWED);
+		assertThat(List.of("DENY_401", "DENY_REDIRECT")).allMatch(r -> AccessJudge.convert(API, r).equals(UNAUTHORIZED));
+		assertThat(List.of("DENY_403", "DENY_BODY")).allMatch(r -> AccessJudge.convert(API, r).equals(FORBIDDEN));
+		assertThat(AccessJudge.convert(API, "NOT_FOUND")).isEqualTo(unknown(UnknownReason.NOT_FOUND));
 		assertThat(List.of("CLIENT_400", "CLIENT_422", "METHOD_NA", "REDIRECT"))
-				.allMatch(r -> AccessJudge.convert(r).equals(unknown(UnknownReason.BAD_VALUE)));
+				.allMatch(r -> AccessJudge.convert(API, r).equals(unknown(UnknownReason.BAD_VALUE)));
 		assertThat(List.of("ERROR_5XX", "ERROR"))
-				.allMatch(r -> AccessJudge.convert(r).equals(unknown(UnknownReason.SERVER_ERROR)));
+				.allMatch(r -> AccessJudge.convert(API, r).equals(unknown(UnknownReason.SERVER_ERROR)));
 		assertThat(List.of("SKIPPED_UNSAFE", "SKIPPED_HELD"))
-				.allMatch(r -> AccessJudge.convert(r).equals(unknown(UnknownReason.NOT_SENT)));
-		assertThatThrownBy(() -> AccessJudge.convert("SOMETHING_NEW")).isInstanceOf(IllegalStateException.class);
+				.allMatch(r -> AccessJudge.convert(API, r).equals(unknown(UnknownReason.NOT_SENT)));
+		assertThatThrownBy(() -> AccessJudge.convert(API, "SOMETHING_NEW")).isInstanceOf(IllegalStateException.class)
+				.hasMessageContaining("SOMETHING_NEW").hasMessageContaining(API);
 	}
 
 	@Test
@@ -58,11 +60,14 @@ class AccessJudgeTest {
 	}
 
 	@Test
-	@DisplayName("화면에서 부른 적 없는 역할이 더 높은 역할의 API를 쓸 수 있을 때만 의심이다")
+	@DisplayName("더 높은 역할의 화면에만 나온 API를 쓸 수 있을 때만 의심이다")
 	void suspectsOnlyLowerRole() {
 		Role admin = new Role(1, 1);
-		Role staff = new Role(2, 2);
+		Role leader = new Role(2, 2);
+		Role staff = new Role(3, 3);
 		assertThat(AccessJudge.isSuspect(staff, ALLOWED, Set.of(admin))).isTrue();
+		assertThat(AccessJudge.isSuspect(staff, ALLOWED, Set.of(admin, leader))).isTrue();
+		assertThat(AccessJudge.isSuspect(leader, ALLOWED, Set.of(admin, staff))).isFalse();
 		assertThat(AccessJudge.isSuspect(staff, ALLOWED, Set.of(admin, staff))).isFalse();
 		assertThat(AccessJudge.isSuspect(staff, FORBIDDEN, Set.of(admin))).isFalse();
 		assertThat(AccessJudge.isSuspect(admin, ALLOWED, Set.of(staff))).isFalse();

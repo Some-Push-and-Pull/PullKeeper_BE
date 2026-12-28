@@ -18,8 +18,9 @@ final class AccessJudge {
 	private AccessJudge() {
 	}
 
-	static Access convert(String engineResult) {
-		return switch (engineResult) {
+	/** api는 변환하지 못했을 때 어떤 API인지 알리는 용도 (3.6.1) */
+	static Access convert(String api, String engineResult) {
+		return switch (String.valueOf(engineResult)) {
 			case "ALLOW" -> new Access(AccessResult.ALLOWED, null);
 			case "DENY_401", "DENY_REDIRECT" -> new Access(AccessResult.UNAUTHORIZED, null);
 			case "DENY_403", "DENY_BODY" -> new Access(AccessResult.FORBIDDEN, null);
@@ -28,10 +29,10 @@ final class AccessJudge {
 			case "ERROR_5XX", "ERROR" -> unknown(UnknownReason.SERVER_ERROR);
 			case "SKIPPED_UNSAFE", "SKIPPED_HELD" -> unknown(UnknownReason.NOT_SENT);
 			default -> {
-				if (engineResult.startsWith("CLIENT_")) {
+				if (engineResult != null && engineResult.startsWith("CLIENT_")) {
 					yield unknown(UnknownReason.BAD_VALUE);
 				}
-				throw new IllegalStateException("모르는 권한 결과: " + engineResult);
+				throw new IllegalStateException("모르는 권한 결과: " + engineResult + " (" + api + ")");
 			}
 		};
 	}
@@ -49,10 +50,10 @@ final class AccessJudge {
 				.findFirst().orElse(unknown(UnknownReason.NOT_SENT));
 	}
 
-	/** 화면에서 부른 적 없는 역할이 더 높은 역할의 API를 쓸 수 있으면 의심 */
+	/** 더 높은 역할의 화면에만 나온 API를 쓸 수 있으면 의심. 부른 역할이 없으면 의심하지 않음 */
 	static boolean isSuspect(RunRoles.Role role, Access access, Collection<RunRoles.Role> callers) {
-		return access.result() == AccessResult.ALLOWED && !callers.contains(role)
-				&& callers.stream().anyMatch(caller -> caller.level() < role.level());
+		return access.result() == AccessResult.ALLOWED && !callers.isEmpty()
+				&& callers.stream().allMatch(caller -> caller.level() < role.level());
 	}
 
 	private static Access unknown(UnknownReason reason) {

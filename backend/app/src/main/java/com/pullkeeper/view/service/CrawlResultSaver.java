@@ -110,12 +110,12 @@ public class CrawlResultSaver {
 		for (Screen screen : saved) {
 			for (RunRoles.Role role : roles.all()) {
 				String capture = captures.get(screen.getRouteTemplate()).get(role);
-				// 열어 보려고만 한 화면은 막혔는지 알 수 없어 미확인. 도착해서 찍은 화면만 진입
+				// 접근 거부 화면도 사진이 있어 진입으로 볼 수 없음. T12에서 판정을 넣기 전까지 모두 미확인
 				views.add(ScreenRoleView.builder()
 						.screenId(screen.getId())
 						.targetRoleId(role.id())
-						.access(capture == null ? ScreenAccess.UNKNOWN : ScreenAccess.ENTERED)
-						.unknownReason(capture != null ? null : failedRoles.contains(role) ? "로그인 실패"
+						.access(ScreenAccess.UNKNOWN)
+						.unknownReason(capture != null ? "사진은 있지만 진입 여부를 아직 판정하지 않음" : failedRoles.contains(role) ? "로그인 실패"
 								: tried.getOrDefault(screen.getRouteTemplate(), Set.of()).contains(role)
 										? "열었지만 도착을 확인하지 못함" : "이 역할로 열지 않음")
 						.captureFileKey(capture)
@@ -185,7 +185,7 @@ public class CrawlResultSaver {
 		cells.forEach((name, cell) -> {
 			if (!failedNames.contains(name)) {
 				roles.find(name).ifPresent(role -> f.replayed().computeIfAbsent(role, k -> new ArrayList<>())
-						.add(AccessJudge.convert(cell.result())));
+						.add(AccessJudge.convert(f.method() + " " + f.template(), cell.result())));
 			}
 		});
 	}
