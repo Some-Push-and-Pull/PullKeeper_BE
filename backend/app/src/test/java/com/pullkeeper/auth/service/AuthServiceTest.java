@@ -19,6 +19,7 @@ import com.pullkeeper.auth.entity.User;
 import com.pullkeeper.auth.repository.UserRepository;
 import com.pullkeeper.auth.security.JwtProvider;
 import com.pullkeeper.common.exception.BusinessException;
+import com.pullkeeper.common.exception.CommonErrorCode;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -28,7 +29,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
-/** 스프링과 DB 없이, 동시 가입의 데드락 처리와 로그인 순서를 확인 */
+/** 스프링과 DB 없이, 동시 가입의 데드락 처리, 로그인, 토큰 다시 받기, 로그아웃을 확인 */
 class AuthServiceTest {
 
 	private static final String PASSWORD = "Dummy-pass-01";
@@ -45,8 +46,10 @@ class AuthServiceTest {
 	void prepare() {
 		when(encoder.encode(any())).thenReturn("fake-hash");
 		service = new AuthService(users, encoder, attempts, refreshTokens, jwt);
-		when(users.findByLoginId("tester01")).thenReturn(Optional.of(User.builder().id(7L).publicId("public-1")
-				.loginId("tester01").passwordHash("real-hash").build()));
+		Optional<User> user = Optional.of(User.builder().id(7L).publicId("public-1").loginId("tester01")
+				.passwordHash("real-hash").build());
+		when(users.findByLoginId("tester01")).thenReturn(user);
+		when(users.findByPublicId("public-1")).thenReturn(user);
 		when(encoder.matches(PASSWORD, "real-hash")).thenReturn(true);
 		when(refreshTokens.issue("public-1")).thenReturn("dummy-refresh");
 	}
@@ -144,5 +147,41 @@ class AuthServiceTest {
 
 		assertRejected("tester01", PASSWORD, AuthErrorCode.ACCOUNT_LOCKED);
 		assertRejected("tester01", "Wrong-pass-99", AuthErrorCode.ACCOUNT_LOCKED);
+	}
+
+	@Test
+	@DisplayName("토큰을 다시 받으면 그 회원의 새 토큰 두 개를 준다")
+	void refreshIssuesNewTokens() {
+		when(refreshTokens.rotate("old-refresh"))
+				.thenReturn(Optional.of(new RefreshTokenStore.Rotated("public-1", "new-refresh")));
+
+		IssuedTokens tokens = service.refresh("old-refresh");
+
+		assertThat(jwt.parsePublicId(tokens.body().accessToken())).isEqualTo("public-1");
+		assertThat(tokens.body().displayName()).isEqualTo("tester01");
+		assertThat(tokens.refreshToken()).isEqualTo("new-refresh");
+	}
+
+	@Test
+	@DisplayName("쿠키가 없거나, 쓸 수 없는 토큰이거나, 회원이 없으면 모두 401이다")
+	void refreshRejected() {
+		when(refreshTokens.rotate("used-refresh")).thenReturn(Optional.empty());
+		when(refreshTokens.rotate("deleted-user"))
+				.thenReturn(Optional.of(new RefreshTokenStore.Rotated("public-9", "new-refresh")));
+
+		for (String token : new String[] { null, "used-refresh", "deleted-user" }) {
+			assertThatThrownBy(() -> service.refresh(token)).as(String.valueOf(token)).isInstanceOf(BusinessException.class)
+					.extracting("errorCode").isEqualTo(CommonErrorCode.UNAUTHORIZED);
+		}
+	}
+
+	@Test
+	@DisplayName("로그아웃하면 토큰을 폐기하고, 쿠키가 없으면 아무것도 하지 않는다")
+	void logoutRevokes() {
+		service.logout(null);
+		verifyNoInteractions(refreshTokens);
+
+		service.logout("old-refresh");
+		verify(refreshTokens).revoke("old-refresh");
 	}
 }

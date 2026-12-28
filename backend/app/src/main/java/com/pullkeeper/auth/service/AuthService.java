@@ -8,6 +8,7 @@ import com.pullkeeper.auth.entity.User;
 import com.pullkeeper.auth.repository.UserRepository;
 import com.pullkeeper.auth.security.JwtProvider;
 import com.pullkeeper.common.exception.BusinessException;
+import com.pullkeeper.common.exception.CommonErrorCode;
 import java.time.LocalDateTime;
 import java.util.Optional;
 import java.util.UUID;
@@ -95,8 +96,28 @@ public class AuthService {
 		loginAttempts.recordSuccess(loginId);
 		User user = found.get();
 		users.updateLastLoginAt(user.getId(), LocalDateTime.now());
+		return withAccessToken(user, refreshTokens.issue(user.getPublicId()));
+	}
+
+	/** 토큰 다시 받기 (1.1.3). 실패한 이유는 구분하지 않고 모두 401 */
+	public IssuedTokens refresh(String refreshToken) {
+		RefreshTokenStore.Rotated rotated = Optional.ofNullable(refreshToken).flatMap(refreshTokens::rotate)
+				.orElseThrow(() -> new BusinessException(CommonErrorCode.UNAUTHORIZED));
+		User user = users.findByPublicId(rotated.publicId())
+				.orElseThrow(() -> new BusinessException(CommonErrorCode.UNAUTHORIZED));
+		return withAccessToken(user, rotated.token());
+	}
+
+	/** 로그아웃 (1.1.3). 이미 나간 access token은 만료될 때까지 쓸 수 있음 */
+	public void logout(String refreshToken) {
+		if (refreshToken != null) {
+			refreshTokens.revoke(refreshToken);
+		}
+	}
+
+	private IssuedTokens withAccessToken(User user, String refreshToken) {
 		return new IssuedTokens(new TokenResponse(jwtProvider.createAccessToken(user.getPublicId()),
-				user.getLoginId()), refreshTokens.issue(user.getPublicId()));
+				user.getLoginId()), refreshToken);
 	}
 
 	/** MySQL은 안 보이는 글자를 무시하고 같은 아이디로 봄. 잠금을 피하지 못하게 형식에 맞을 때만 조회 */
