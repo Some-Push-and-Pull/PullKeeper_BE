@@ -22,7 +22,7 @@ public final class Model {
     public static class Write { final String method, url; final int status; Write(String m, String u, int s) { method = m; url = u; status = s; } }
     public static class Summary {
         public String role, reason, disposable; public boolean ok;
-        public List<String> pagesVisited = List.of(), pwPages = List.of();
+        public List<String> pagesVisited = List.of(), pwPages = List.of(), /** 열어 보니 없는 화면이라 캡처하지 않은 것 */ notFound = List.of();
         public List<Deferred> deferred = List.of(); public List<Opener> openers = List.of();
         public Map<String, String> screens = new LinkedHashMap<>();
         public int actions, apiCalls, relogins, retries, hoverHits, shellSkips, blockedFixes, fileHits, dryRuns, learnedDanger, revisits, held, writes, writeFails, seconds;
@@ -34,7 +34,7 @@ public final class Model {
     }
     public static class ByRole { public int count; public Map<String, Integer> statuses = new LinkedHashMap<>(); public Set<String> urls = new LinkedHashSet<>(); }
     public static class Endpoint {
-        public String key, method, template, origin, bodyKind; public boolean heldOnly;
+        public String key, method, template, origin, bodyKind; public boolean heldOnly, /** 화면이 부른 적 없고 주소를 짐작해 확인한 API. 화면 연결이 없다 */ probed;
         public Collection<String> query = new LinkedHashSet<>(), body = new LinkedHashSet<>(), headers = new LinkedHashSet<>(), responseKeys = new LinkedHashSet<>(), concreteUrls = new LinkedHashSet<>();
         public Map<String, Collection<String>> pages = new LinkedHashMap<>();
         public Map<String, ByRole> byRole = new LinkedHashMap<>();
@@ -45,8 +45,8 @@ public final class Model {
     public static class Cell { public Boolean observed, sameShapeAsOwner, differs; public String result, bodySample, url; public Integer status, baseline; }
     public static class Tamper { public String role, header, value, result; public int status; }
     public static class Row { public String key, method, template, sampleUrl, sampleRole; public Map<String, Cell> roles = new LinkedHashMap<>(); public List<Tamper> tamper = new ArrayList<>(); public Boolean held, destructive; }
-    public static class ProbeRow { public String template, source, url; public Map<String, Cell> roles = new LinkedHashMap<>(); public boolean exists; }
-    public static class ReplayResult { public List<Row> results = new ArrayList<>(); public List<ProbeRow> probes = new ArrayList<>(); public String anyAuthRole; }
+    public static class ProbeRow { public String template, source, url; public Map<String, Cell> roles = new LinkedHashMap<>(); public boolean exists; @JsonIgnore public List<Exchange> calls = Collections.synchronizedList(new ArrayList<>()); }
+    public static class ReplayResult { public List<Row> results = new ArrayList<>(); public List<ProbeRow> probes = new ArrayList<>(); public String anyAuthRole; @JsonIgnore public List<Exchange> probeExchanges = new ArrayList<>(); }
     public static class Issue { public String severity, type, endpoint, role, url, detail; Issue() {} Issue(String s, String t, String e, String r, String u, String d) { severity = s; type = t; endpoint = e; role = r; url = u; detail = d; } }
     public static class PathCand { public String path, kind; public List<String> from = new ArrayList<>(); }
     public static class Discovered { public List<String> bundles = new ArrayList<>(), baseURLs = new ArrayList<>(); public List<PathCand> candidates = new ArrayList<>(); }

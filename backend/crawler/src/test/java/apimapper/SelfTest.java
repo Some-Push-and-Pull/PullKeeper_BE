@@ -19,6 +19,7 @@ public class SelfTest {
     static void send(com.sun.net.httpserver.HttpExchange x, int st, String b) throws java.io.IOException { byte[] d = b.getBytes(); x.sendResponseHeaders(st, d.length == 0 ? -1 : d.length); x.getResponseBody().write(d); x.close(); }
 
     static String why(Cfg c, Guard.Who w, String m, String u) { return Guard.why(c, w, m, u, null); }
+    static void learn(Cfg c, String m, String u, String body, long at) { c.owned.learn(m, u, 200, body, null, at, at); }
     static void guard() {
         Cfg c = new Cfg(); c.scope = List.of("www.example.co.kr"); String b = "https://www.example.co.kr";
         eq(Guard.zone(b + ":8443/x", c), Guard.Zone.IN); eq(Guard.zone("https://api.example.co.kr/x", c), Guard.Zone.SIBLING);
@@ -34,11 +35,21 @@ public class SelfTest {
         Guard.Who w = new Guard.Who(); w.role = new Cfg.Role(); w.role.username = "u1";
         eq(why(c, w, "POST", b + "/posts"), null); eq(why(c, w, "GET", b + "/posts/1/delete"), Guard.DANGEROUS); eq(why(c, w, "POST", b + "/payments"), Guard.DANGEROUS);
         eq(why(c, w, "PUT", b + "/users/me/password"), Guard.DANGEROUS); eq(why(c, w, "GET", b + "/admin/system/x"), Guard.EXCLUDED);
-        // 원래 있던 것(5)은 막고, 도구가 만든 것(9)은 삭제 단계에서만 보낸다
-        c.owned.learn("GET", b + "/posts", 200, "[{\"id\":5}]", null); c.owned.learn("POST", b + "/posts", 201, "{\"id\":9}", null); c.owned.learn("POST", b + "/posts", 200, "{\"id\":5}", null);
-        c.owned.learn("POST", b + "/carts/items", 200, "{\"id\":1,\"items\":[]}", null);
+        // 원래 있던 것(5)은 막고, 도구가 만든 것(9)은 삭제 단계에서만 보낸다. 마지막 숫자는 시각
+        learn(c, "GET", b + "/posts", "[{\"id\":5}]", 1); learn(c, "POST", b + "/posts", "{\"id\":9}", 2); learn(c, "POST", b + "/posts", "{\"id\":5}", 3);
+        learn(c, "POST", b + "/carts/items", "{\"id\":1,\"items\":[]}", 4);
         eq(why(c, w, "DELETE", b + "/posts/9"), Guard.DANGEROUS); w.deletePhase = true;
-        eq(why(c, w, "DELETE", b + "/posts/9"), null); eq(why(c, w, "DELETE", b + "/posts/5"), Guard.DANGEROUS); eq(why(c, w, "DELETE", b + "/posts/9/comments/5"), Guard.DANGEROUS); eq(why(c, w, "DELETE", b + "/carts/items/1"), Guard.DANGEROUS);
+        eq(why(c, w, "DELETE", b + "/posts/9"), null); eq(why(c, w, "DELETE", b + "/posts/5"), Guard.DANGEROUS); eq(why(c, w, "DELETE", b + "/carts/items/1"), Guard.DANGEROUS);
+        eq(why(c, w, "DELETE", b + "/posts/9/comments/5"), null); eq(why(c, w, "DELETE", b + "/posts/5/comments/9"), Guard.DANGEROUS); // 만든 글의 아래는 되고, 원래 있던 글의 아래는 안 된다
+        // 번호 이름이 다른 것(unitId), 한꺼번에 만든 것, 다른 계정의 조회 응답을 먼저 읽은 것
+        learn(c, "POST", b + "/ops/org-units", "{\"data\":{\"unitId\":3}}", 10); eq(why(c, w, "DELETE", b + "/ops/org-units/3"), null); eq(why(c, w, "DELETE", b + "/ops/org-units/3/members/77"), null); eq(why(c, w, "DELETE", b + "/ops/org-units/4/members/77"), Guard.DANGEROUS);
+        learn(c, "POST", b + "/documents/bulk", "{\"data\":{\"results\":[{\"documentId\":21},{\"documentId\":22}]}}", 11); eq(why(c, w, "DELETE", b + "/documents/22"), null);
+        learn(c, "GET", b + "/messages", "[{\"messageId\":31}]", 13); learn(c, "POST", b + "/messages", "{\"messageId\":31}", 12); eq(why(c, w, "DELETE", b + "/messages/31"), null);
+        // 같은 번호의 다른 댓글, 도구가 고치기만 한 글, 이름만 바꾼 사람 계정은 막는다
+        learn(c, "POST", b + "/documents/21/comments", "{\"commentId\":7}", 14); eq(why(c, w, "DELETE", b + "/board/comments/7"), Guard.DANGEROUS); eq(why(c, w, "DELETE", b + "/comments/7"), null);
+        learn(c, "PATCH", b + "/notes/6", "{}", 15); learn(c, "GET", b + "/notes", "[{\"id\":6,\"title\":\"apimapper-test\"},{\"id\":8,\"title\":\"apimapper-test\"}]", 16); eq(why(c, w, "DELETE", b + "/notes/6"), Guard.DANGEROUS); eq(why(c, w, "DELETE", b + "/notes/8"), null);
+        learn(c, "GET", b + "/ops/users", "[{\"id\":2,\"name\":\"apimapper-test\"}]", 17); eq(why(c, w, "DELETE", b + "/ops/users/2"), Guard.DANGEROUS);
+        eq(c.owned.others(b + "/documents/5", 3), List.of(b + "/documents/22", b + "/documents/21"));
         w.purge = true; eq(why(c, w, "PATCH", b + "/posts/5"), Guard.DANGEROUS); w.purge = false;
         c.crawl.readOnly = true;
         eq(why(c, w, "POST", b + "/posts"), Guard.SAFE_MODE); eq(why(c, w, "DELETE", b + "/posts/9"), Guard.DANGEROUS); eq(why(c, w, "GET", b + "/posts"), null);
@@ -58,7 +69,11 @@ public class SelfTest {
         eq(sim(List.of("보낸 쪽지함", "사원2 8분 전 자동 입력 본문", "팀장1 8분 전 회의 안내"), "사원2 방금 자동 입력 본문", false), "사원2 8분 전 자동 입력 본문");
         eq(sim(List.of("개발팀 삭제", "apimapper-test (수정) 수정", "apimapper-test (수정) 삭제"), "apimapper-test 삭제", true), "apimapper-test (수정) 삭제");
         eq(sim(List.of("취소", "저장"), "삭제", true), null);
+        eq(Crawl.classOf("BUTTON||사원2 방금 안녕|b#0"), Crawl.classOf("BUTTON||사원2 2분 전 안녕|b#1"));
         System.out.println("ok 바뀐 버튼 찾기");
+        java.nio.file.Path d = java.nio.file.Path.of("x");
+        eq(Crawl.fileFor(d, "/board/notice", "board_notice"), "board_notice"); eq(Crawl.fileFor(d, "/board/NOTICE", "board_NOTICE"), "board_NOTICE-2"); eq(Crawl.fileFor(d, "/board/notice", "board_notice"), "board_notice");
+        System.out.println("ok 대소문자만 다른 화면의 캡처 이름");
 
         guard();
         mask();
