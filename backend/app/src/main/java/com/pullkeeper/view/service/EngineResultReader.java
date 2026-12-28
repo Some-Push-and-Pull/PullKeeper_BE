@@ -3,6 +3,7 @@ package com.pullkeeper.view.service;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -19,7 +20,17 @@ class EngineResultReader {
 		return new EngineResult(
 				List.of(read(dir, "inventory.json", EngineResult.Api[].class)),
 				List.of(read(dir, "03-crawls.json", EngineResult.Crawl[].class)),
-				read(dir, "04-replay.json", EngineResult.Replay.class));
+				read(dir, "04-replay.json", EngineResult.Replay.class),
+				readCalls(dir));
+	}
+
+	/** 삭제 단계의 요청은 전체 실행 모드에서만 따로 생기는 파일에 있음 */
+	private List<EngineResult.Call> readCalls(Path dir) {
+		List<EngineResult.Call> calls = new ArrayList<>(List.of(read(dir, "03-exchanges.json", EngineResult.Call[].class)));
+		if (Files.exists(dir.resolve("05-destructive-exchanges.json"))) {
+			calls.addAll(List.of(read(dir, "05-destructive-exchanges.json", EngineResult.Call[].class)));
+		}
+		return calls;
 	}
 
 	private <T> T read(Path dir, String name, Class<T> type) {
