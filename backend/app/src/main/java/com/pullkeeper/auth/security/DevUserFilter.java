@@ -22,7 +22,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 @RequiredArgsConstructor
 class DevUserFilter extends OncePerRequestFilter {
 
-	private static final String EMAIL = "dev@pullkeeper.local";
+	private static final String LOGIN_ID = "dev_user";
 
 	private final UserRepository users;
 
@@ -36,10 +36,10 @@ class DevUserFilter extends OncePerRequestFilter {
 
 	/** 첫 화면은 요청을 여러 개 함께 보낸다. 회원이 두 번 만들어지지 않게 차례로 처리한다 */
 	private synchronized User devUser() {
-		return users.findByEmail(EMAIL).orElseGet(() -> users.save(User.builder()
+		return users.findByLoginId(LOGIN_ID).orElseGet(() -> users.save(User.builder()
 				.publicId(UUID.randomUUID().toString())
-				.email(EMAIL)
-				.name("개발용 회원")
+				.loginId(LOGIN_ID)
+				.email("dev@pullkeeper.local")
 				.passwordHash("로그인할 수 없음")
 				.build()));
 	}

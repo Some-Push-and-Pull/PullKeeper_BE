@@ -2,6 +2,7 @@ package com.pullkeeper.crawl.dto;
 
 import com.pullkeeper.crawl.entity.CrawlRun;
 import com.pullkeeper.crawl.entity.CrawlRunStatus;
+import com.pullkeeper.crawl.repository.CrawlRunRepository.RunWithTotals;
 import com.pullkeeper.project.entity.RunMode;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -10,11 +11,16 @@ import java.util.List;
 public record CrawlRunListResponse(List<Item> runs) {
 
 	public record Item(Long crawlRunId, CrawlRunStatus status, RunMode mode, LocalDateTime createdAt,
-			LocalDateTime startedAt, LocalDateTime finishedAt, String requestedBy, String errorMessage) {
+			LocalDateTime startedAt, LocalDateTime finishedAt, String requestedBy, String errorMessage,
+			Long screenTotal, Long endpointTotal) {
 
-		public static Item of(CrawlRun r, String requestedBy) {
+		/** 화면 수와 API 수는 완료된 실행에만 있다 */
+		public static Item of(RunWithTotals row, String requestedBy) {
+			CrawlRun r = row.run();
+			boolean done = r.getStatus() == CrawlRunStatus.DONE;
 			return new Item(r.getId(), r.getStatus(), r.getRunMode(), r.getCreatedAt(), r.getStartedAt(),
-					r.getFinishedAt(), requestedBy, r.getErrorMessage());
+					r.getFinishedAt(), requestedBy, r.getErrorMessage(),
+					done ? row.screenTotal() : null, done ? row.endpointTotal() : null);
 		}
 	}
 }

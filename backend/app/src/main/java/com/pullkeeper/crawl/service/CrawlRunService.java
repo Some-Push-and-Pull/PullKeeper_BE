@@ -14,6 +14,7 @@ import com.pullkeeper.project.entity.Project;
 import com.pullkeeper.project.entity.RunMode;
 import com.pullkeeper.project.service.ProjectAccess;
 import com.pullkeeper.project.service.TargetRoleReader;
+import com.pullkeeper.project.service.TargetRoleReader.RoleAccounts;
 import java.net.URI;
 import java.util.Arrays;
 import java.util.List;
@@ -37,23 +38,24 @@ public class CrawlRunService {
 		// 프로젝트 줄을 잠가 동시에 두 번 눌러도 하나만 들어간다. 잠그기 전에 다른 것을 조회하면 옛 상태를 보게 되므로 맨 먼저 부른다
 		Project project = projectAccess.requireOwnedForUpdate(projectId, userId);
 		RunMode mode = parseMode(request.mode());
-		if (mode == RunMode.FULL && (request.confirmedTargetUrl() == null
-				|| !request.confirmedTargetUrl().strip().replaceAll("/+$", "").equals(project.getTargetBaseUrl()))) {
+		// 두 모드 모두 확인한다. 화면에서 확인창을 건너뛰어도 여기서 막힌다 (2.4.4)
+		if (request.confirmedTargetUrl() == null
+				|| !request.confirmedTargetUrl().strip().replaceAll("/+$", "").equals(project.getTargetBaseUrl())) {
 			throw new BusinessException(CrawlErrorCode.TARGET_NOT_CONFIRMED);
 		}
 		String host = URI.create(project.getTargetBaseUrl()).getHost();
 		if (properties.runnableHosts().stream().noneMatch(h -> h.equalsIgnoreCase(host))) {
 			throw new BusinessException(CrawlErrorCode.TARGET_NOT_RUNNABLE, "host=" + host);
 		}
-		List<TargetRoleReader.RoleAccounts> roles = roleReader.activeRoles(projectId).stream()
-				.filter(r -> !r.role().isAnonymous()).toList();
-		if (roles.isEmpty() || roles.stream().anyMatch(r -> r.accounts().isEmpty())) {
+		List<RoleAccounts> roles = roleReader.activeRoles(projectId);
+		List<RoleAccounts> loginRoles = roles.stream().filter(r -> !r.role().isAnonymous()).toList();
+		if (loginRoles.isEmpty() || loginRoles.stream().anyMatch(r -> r.accounts().isEmpty())) {
 			throw new BusinessException(CrawlErrorCode.ACCOUNT_REQUIRED);
 		}
 		if (runs.existsByProjectIdAndStatusIn(projectId, List.of(CrawlRunStatus.QUEUED, CrawlRunStatus.RUNNING))) {
 			throw new BusinessException(CrawlErrorCode.RUN_ALREADY_ACTIVE);
 		}
-		CrawlRun run = runs.save(CrawlRun.queued(project, mode, userId));
+		CrawlRun run = runs.save(CrawlRun.queued(project, roles, mode, userId));
 		run.assignResultDir(properties.resultRoot());
 		return new CrawlStartResponse(run.getId(), run.getStatus(), run.getCreatedAt());
 	}
@@ -61,8 +63,8 @@ public class CrawlRunService {
 	/** 프로젝트는 만든 회원만 쓰므로 실행을 요청한 회원도 늘 나다 */
 	public CrawlRunListResponse list(Long projectId, User me) {
 		projectAccess.requireOwned(projectId, me.getId());
-		return new CrawlRunListResponse(runs.findByProjectIdOrderByIdDesc(projectId).stream()
-				.map(r -> CrawlRunListResponse.Item.of(r, me.getName()))
+		return new CrawlRunListResponse(runs.findAllWithTotals(projectId).stream()
+				.map(row -> CrawlRunListResponse.Item.of(row, me.getLoginId()))
 				.toList());
 	}
 

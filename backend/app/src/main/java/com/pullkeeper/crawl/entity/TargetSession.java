@@ -33,9 +33,8 @@ public class TargetSession {
 	@Column(nullable = false)
 	private Long targetAccountId;
 
-	/** 인증 방식 */
+	/** 인증 방식. 세션 상태 파일만 올렸을 때는 비워 둔다 */
 	@Enumerated(EnumType.STRING)
-	@Column(nullable = false)
 	private AuthType authType;
 
 	/** 암호화 액세스 토큰 */
@@ -49,6 +48,10 @@ public class TargetSession {
 	/** 암호화 CSRF 토큰 */
 	@Column(length = 1024)
 	private byte[] csrfTokenEnc;
+
+	/** 암호화 세션 상태 파일 */
+	@Column(length = 16777215)
+	private byte[] storageStateEnc;
 
 	/** 획득 일시 */
 	@Column(secondPrecision = 0, nullable = false)

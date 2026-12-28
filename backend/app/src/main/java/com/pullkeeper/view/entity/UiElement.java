@@ -30,6 +30,10 @@ public class UiElement {
 	@Column(nullable = false)
 	private Long screenRoleViewId;
 
+	/** 요소 종류. BUTTON, LINK, TAB, MENU, INPUT, SELECT, OTHER. 모르면 비워 둔다 */
+	@Column(length = 20)
+	private String kind;
+
 	/** 요소 글자 */
 	@Column(length = 200)
 	private String text;

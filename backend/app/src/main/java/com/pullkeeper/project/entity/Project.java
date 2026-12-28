@@ -67,4 +67,8 @@ public class Project {
 	@UpdateTimestamp
 	@Column(secondPrecision = 0, nullable = false)
 	private LocalDateTime updatedAt;
+
+	public void completeCrawl(Long crawlRunId) {
+		currentCrawlRunId = crawlRunId;
+	}
 }

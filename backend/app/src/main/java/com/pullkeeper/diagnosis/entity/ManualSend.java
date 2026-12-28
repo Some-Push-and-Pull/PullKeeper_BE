@@ -63,6 +63,10 @@ public class ManualSend {
 	/** 테스트 계정 ID (target_accounts.id) */
 	private Long targetAccountId;
 
+	/** 고침 여부 */
+	@Column(name = "is_modified", nullable = false)
+	private boolean modified;
+
 	/** 요청 주소 */
 	@Column(length = 2000, nullable = false)
 	private String url;
@@ -109,6 +113,18 @@ public class ManualSend {
 	/** 오류 메시지 */
 	@Column(length = 1000)
 	private String errorMessage;
+
+	/** 바꾸기 전 본문 경로 */
+	@Column(length = 500)
+	private String beforeBodyFileKey;
+
+	/** 정리 상태. 데이터를 바꾼 요청이 아니면 비워 둔다 */
+	@Enumerated(EnumType.STRING)
+	private CleanupStatus cleanupStatus;
+
+	/** 변경 내역에서 뺀 일시 */
+	@Column(secondPrecision = 0)
+	private LocalDateTime changeRemovedAt;
 
 	/** 전송 일시 */
 	@Column(secondPrecision = 0, nullable = false)

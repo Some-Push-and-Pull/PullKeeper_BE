@@ -31,30 +31,22 @@ public class User {
 	@GeneratedValue(strategy = GenerationType.IDENTITY)
 	private Long id;
 
-	/** 공개 식별자 */
+	/** UUID */
 	@JdbcTypeCode(SqlTypes.CHAR)
 	@Column(length = 36, nullable = false)
 	private String publicId;
 
-	/** 이메일 */
+	/** 아이디. 로그인할 때 쓰고 화면에 이름으로도 보여 준다 */
+	@Column(length = 20, nullable = false)
+	private String loginId;
+
+	/** 이메일. 아이디와 비밀번호 찾기에만 쓴다. 소문자로 바꿔 저장한다 */
 	@Column(length = 255, nullable = false)
 	private String email;
-
-	/** 이름(자동 발급) */
-	@Column(length = 50, nullable = false)
-	private String name;
 
 	/** 비밀번호 해시 */
 	@Column(length = 255, nullable = false)
 	private String passwordHash;
-
-	/** 로그인 실패 횟수 */
-	@Column(nullable = false)
-	private int failedLoginCount;
-
-	/** 잠금 해제 일시 */
-	@Column(secondPrecision = 0)
-	private LocalDateTime lockedUntil;
 
 	/** 마지막 로그인 */
 	@Column(secondPrecision = 0)
