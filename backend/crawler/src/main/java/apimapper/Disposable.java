@@ -13,20 +13,21 @@ final class Disposable {
     static final List<String> PATHS = List.of("/signup", "/sign-up", "/register", "/join", "/auth/signup", "/account/register");
     static final Pattern LEAVE = rx("탈퇴|withdraw|delete account|계정 삭제");
 
-    final Cfg cfg; final Browser browser; final List<Exchange> sink; Cfg.Role acct; final Map<String, String> screens = new LinkedHashMap<>();
+    final Cfg cfg; final Browser browser; final List<Exchange> sink; Cfg.Role acct; final Set<String> selfIds = new HashSet<>(); final Map<String, String> screens = new LinkedHashMap<>();
     Disposable(Cfg cfg, Browser browser, List<Exchange> sink) { this.cfg = cfg; this.browser = browser; this.sink = sink; }
 
     private Crawl session(boolean viewport) { // 기록만 하는 가벼운 브라우저 세션
         Crawl c = new Crawl(cfg, acct, sink);
         c.context = browser.newContext(ctxOpts(viewport));
-        scopeGuard(c.context, cfg); c.stamp();
+        Guard.Who who = scopeGuard(c.context, cfg); who.role = acct; who.onBlocked = c::hold; who.onRedirect = c::holdRedirect; who.selfIds.addAll(selfIds); c.stamp();
         c.context.onRequestFinished(req -> {
             try {
                 String rt = req.resourceType();
-                if (!inScope(req.url(), cfg.scope) || isAsset(req.url()) || !(rt.matches("xhr|fetch") || rt.equals("document") && !req.method().equals("GET"))) return;
+                if (!Guard.apiScope(req.url(), cfg) || isAsset(req.url()) || !(rt.matches("xhr|fetch") || rt.equals("document") && !req.method().equals("GET"))) return;
                 Response res = req.response();
                 if (res == null) return;
                 String body = Crawl.bodyText(res);
+                c.learn(req, res, body); selfIds.addAll(who.selfIds);
                 if (!req.method().equals("GET")) c.state.writes.add(new Write(req.method(), req.url(), res.status()));
                 sink.add(c.exchange(req, res, body));
             } catch (RuntimeException e) { /* */ }
@@ -80,7 +81,7 @@ final class Disposable {
         String stamp = Long.toString(System.currentTimeMillis(), 36), dom = cfg.crawl.dummyEmail.contains("@") ? cfg.crawl.dummyEmail.split("@")[1] : "example.com";
         acct = new Cfg.Role(); acct.name = "disposable"; acct.disposable = true;
         acct.level = cfg.roles.stream().filter(r -> r.username != null).mapToInt(r -> r.level).min().orElse(1);
-        acct.username = "apimapper-" + stamp + "@" + dom; acct.password = "Am-" + stamp + "-Lab9!";
+        acct.username = "apimapper-" + stamp + "@" + dom; acct.password = "Am-" + stamp + "-Lab9!"; Mask.add(acct.password);
         Crawl c = session(false); c.state.page = c.state.action = "signup";
         Page page = c.context.newPage(); boolean ok = false;
         if (findSignup(page)) {
@@ -103,8 +104,19 @@ final class Disposable {
         return ok;
     }
 
+    /** 일회용으로 체크한 계정으로 실행한다. 새로 가입하지 않는다 (3.3.7) */
+    Summary run(List<String> seeds, List<String> focus, Cfg.Role checked) {
+        acct = new Cfg.Role(); acct.name = checked.name; acct.level = checked.level; acct.username = checked.username; acct.password = checked.password; acct.disposable = acct.registered = true;
+        Summary s = destroy(seeds, focus);
+        Progress.put("disposable", Map.of("role", checked.name, "loggedIn", s.ok, "passwordChanged", !acct.password.equals(checked.password), "selfDestroyClicked", s.selfDestroyClicked == null ? 0 : s.selfDestroyClicked));
+        if (!acct.password.equals(checked.password)) log("[disposable] " + checked.name + " 의 비밀번호가 바뀌었습니다. 탈퇴되지 않았다면 계정을 다시 등록해야 합니다");
+        return s;
+    }
     Summary run(List<String> seeds, List<String> focus) {
         if (!create()) { Summary s = new Summary(); s.role = "disposable"; s.reason = "signup failed"; return s; }
+        return destroy(seeds, focus);
+    }
+    private Summary destroy(List<String> seeds, List<String> focus) {
         Cfg d = cfg.copy();
         d.crawl.hardDenyKeywords = cfg.crawl.selfDestroyKeywords; // 비밀번호 변경, 초기화는 허용하고 로그아웃, 탈퇴만 미룬다
         Pattern acctWords = rx("비밀번호|password|reset|초기화|탈퇴|withdraw|로그아웃|logout");
@@ -123,6 +135,7 @@ final class Disposable {
             Crawl c = session(true); c.state.page = x.page; c.state.action = "self-destroy:" + x.text;
             Auth.Result a = Auth.login(c.context, cfg, acct);
             if (!a.ok()) { ok(c.context::close); break; }
+            Guard.who(c.context).selfDestroy = true;
             Page page = a.page(); page.onDialog(dl -> ok(dl::accept));
             c.state.writes.clear();
             go(page, x.url);

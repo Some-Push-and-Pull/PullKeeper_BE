@@ -40,6 +40,7 @@ final class Report {
 
     static Path write(Cfg cfg, Fp fp, Discovered disc, Katana kat, List<Summary> crawls, List<Endpoint> inv, ReplayResult rp, List<Issue> issues, List<Cfg.Role> roles, String prefix) throws Exception {
         Path out = cfg.out;
+        for (Endpoint e : inv) for (Sample s : e.samples) { s.url = Mask.content(s.url); s.postData = Mask.content(s.postData); s.resBody = Mask.content(s.resBody); }
         writeJson(out.resolve("inventory.json"), inv); writeJson(out.resolve("openapi.json"), openApi(cfg, inv)); writeJson(out.resolve("issues.json"), issues);
         List<ObjectNode> stats = new ArrayList<>();
         for (Summary c : crawls) { ObjectNode o = M.valueToTree(c); o.put("pages", c.pagesVisited.size()).put("deferred", c.deferred.size()).put("screens", c.screens.size()); o.remove("pagesVisited"); stats.add(o); }
@@ -47,7 +48,7 @@ final class Report {
         List<String> rn = roles.stream().map(r -> r.name).toList();
         StringBuilder csv = new StringBuilder("\ufeffmethod,path"); rn.forEach(r -> csv.append(",").append(r).append("_seen,").append(r).append("_replay"));
         for (Row w : rp.results) { csv.append("\n").append(w.method).append(",").append(w.template); for (String r : rn) { Cell c = w.roles.get(r); csv.append(",").append(c != null && truthy(c.observed) ? "Y" : "").append(",").append(c == null || c.result == null ? "" : c.result); } }
-        Files.writeString(out.resolve("matrix.csv"), csv);
+        Files.writeString(out.resolve("matrix.csv"), Mask.text(csv.toString()));
 
         Map<String, Endpoint> by = new HashMap<>(); inv.forEach(e -> by.put(e.key, e));
         long pages = inv.stream().flatMap(e -> e.pages.keySet().stream()).distinct().count();
@@ -84,7 +85,7 @@ final class Report {
                 + "<h2>4. 권한 매트릭스</h2><div class=\"muted\">● = 그 권한의 화면 크롤에서 실제 호출됨 · 칸 값 = 그 권한의 토큰으로 재호출한 결과 · 경로를 누르면 파라미터와 req/res 샘플</div><table><tr><th>메서드</th><th>경로</th>" + th + "</tr>" + mx + "</table>"
                 + "<h2>5. 화면 → API 트리</h2><div class=\"muted\">공통 API (화면 절반 이상에서 호출): " + common.stream().map(k -> "<code>" + esc(k) + "</code>").collect(Collectors.joining(", ")) + "</div><ul>" + pageRows + "</ul>"
                 + "<h2>6. 화면에서 호출되지 않은 후보</h2><table><tr><th>경로</th><th>출처</th>" + th + "</tr>" + probeRows + "</table></body></html>";
-        Files.writeString(out.resolve("report.html"), html);
+        Files.writeString(out.resolve("report.html"), Mask.text(html));
         return out.resolve("report.html");
     }
     private static String dash(Collection<String> c) { return c.isEmpty() ? "-" : String.join(", ", c); }

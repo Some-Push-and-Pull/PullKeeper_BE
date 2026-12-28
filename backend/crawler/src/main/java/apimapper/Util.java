@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.*;
 import com.microsoft.playwright.*;
+import com.microsoft.playwright.options.ServiceWorkerPolicy;
 
 import java.io.InputStream;
 import java.net.http.*;
@@ -56,8 +57,10 @@ public final class Util {
     static boolean isPolling(String url) { return has(POLL, url); }
     static boolean isHttp(String url) { return url.startsWith("http://") || url.startsWith("https://"); }
 
+    static String hostOnly(String s) { return s.replaceFirst(":\\d+\\z", "").toLowerCase(Locale.ROOT); }
+    /** 호스트 이름이 같으면 포트가 달라도 범위 안 (3.8.4). 화면으로 이동해도 되는 곳 */
     static boolean inScope(String url, List<String> scope) {
-        try { String h = U.of(url).host; return scope.stream().anyMatch(s -> h.equals(s) || h.endsWith("." + s)); } catch (Exception e) { return false; }
+        try { String h = U.of(url).hostname; return !h.isEmpty() && scope.stream().anyMatch(s -> h.equals(hostOnly(s))); } catch (Exception e) { return false; }
     }
 
     static void flattenKeys(JsonNode o, String prefix, Set<String> out, int depth) {
@@ -116,14 +119,23 @@ public final class Util {
         return out;
     }
 
+    /** 파일로 나가는 글자는 모두 여기서 비밀번호를 가린다. 요청과 응답의 내용이면 짧은 비밀번호까지 가린다 */
+    static final ObjectMapper OUT = M.copy().registerModule(new com.fasterxml.jackson.databind.module.SimpleModule().addSerializer(String.class, new com.fasterxml.jackson.databind.ser.std.StdScalarSerializer<>(String.class) {
+        @Override public void serialize(String v, com.fasterxml.jackson.core.JsonGenerator g, SerializerProvider p) throws java.io.IOException {
+            var at = g.getOutputContext(); String name = at.getCurrentName(), up = at.getParent() == null ? null : at.getParent().getCurrentName();
+            boolean content = name != null && name.matches("postData|resBody|bodySample|sample|url|sampleUrl") || up != null && up.matches("reqHeaders|resHeaders");
+            g.writeString(content ? Mask.content(v) : Mask.text(v));
+        }
+    }));
     static void writeJson(Path f, Object data) {
-        try { Files.createDirectories(f.getParent()); M.writerWithDefaultPrettyPrinter().writeValue(f.toFile(), data); } catch (Exception e) { throw new RuntimeException(e); }
+        if (data instanceof JsonNode || data instanceof List<?> l && !l.isEmpty() && l.get(0) instanceof JsonNode) data = M.convertValue(data, Object.class);
+        try { Files.createDirectories(f.getParent()); OUT.writerWithDefaultPrettyPrinter().writeValue(f.toFile(), data); } catch (Exception e) { throw new RuntimeException(e); }
     }
     static <T> T readJson(Path f, TypeReference<T> t, T fallback) { try { return M.readValue(f.toFile(), t); } catch (Exception e) { return fallback; } }
 
     static volatile Path logFile;
     static synchronized void log(String s) {
-        String line = LocalTime.now(ZoneOffset.UTC).format(DateTimeFormatter.ofPattern("HH:mm:ss")) + " " + s;
+        String line = LocalTime.now(ZoneOffset.UTC).format(DateTimeFormatter.ofPattern("HH:mm:ss")) + " " + Mask.text(s);
         System.out.println(line);
         if (logFile != null) try { Files.writeString(logFile, line + "\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND); } catch (Exception e) { /* */ }
     }
@@ -158,6 +170,8 @@ public final class Util {
     }
     static Browser.NewContextOptions ctxOpts(boolean viewport) {
         var o = new Browser.NewContextOptions().setIgnoreHTTPSErrors(true).setLocale("ko-KR");
+        Cfg cfg = Guard.active; // 서비스 워커가 보내는 요청은 검사할 수 없다
+        if (cfg != null && (cfg.crawl.readOnly || !cfg.excluded.isEmpty())) o.setServiceWorkers(ServiceWorkerPolicy.BLOCK);
         return viewport ? o.setViewportSize(1440, 900) : o;
     }
     /** 기다리는 동안에도 브라우저 이벤트(요청 기록, 요청 보류)를 처리해야 하므로 Thread.sleep 을 쓰지 않는다 */
@@ -171,7 +185,7 @@ public final class Util {
     private static void trackNet(BrowserContext c, Cfg cfg) {
         Net st = new Net(); st.quiet = cfg.crawl.quietMs; NETS.put(c, st);
         c.onRequest(r -> {
-            if (!inScope(r.url(), cfg.scope) || isPolling(r.url()) || r.resourceType().matches("eventsource|websocket")) return;
+            if (!Guard.apiScope(r.url(), cfg) || isPolling(r.url()) || r.resourceType().matches("eventsource|websocket")) return;
             st.open.add(r); st.last = System.currentTimeMillis();
         });
         Consumer<Request> end = r -> { if (st.open.remove(r)) st.last = System.currentTimeMillis(); };
@@ -186,38 +200,62 @@ public final class Util {
         while (System.currentTimeMillis() - t0 < max && (!st.open.isEmpty() || System.currentTimeMillis() - Math.max(st.last, t0) < quiet)) sleep(page, 25);
         ok(() -> page.evaluate(js("settle")));
     }
+    private static final String HOP = "x-apimapper-hop";
     static Response open(Page page, String url, int timeout) {
-        return or(() -> page.navigate(url, new Page.NavigateOptions().setWaitUntil(com.microsoft.playwright.options.WaitUntilState.DOMCONTENTLOADED).setTimeout(timeout)), null);
+        Response r = or(() -> page.navigate(url, new Page.NavigateOptions().setWaitUntil(com.microsoft.playwright.options.WaitUntilState.DOMCONTENTLOADED).setTimeout(timeout)), null);
+        if (r == null || !r.headers().containsKey(HOP)) return r;
+        // 검사하며 옮겨 가는 중이면 화면이 멈출 때까지 기다린다
+        for (long t0 = System.currentTimeMillis(); System.currentTimeMillis() - t0 < timeout; ) { sleep(page, 50); if (or(() -> (Boolean) page.evaluate("() => document.readyState !== 'loading' && !(document.scripts.length === 1 && /^location\\.replace\\(/.test(document.scripts[0].text) && !document.body?.children.length)"), false)) break; }
+        return null;
     }
     static Response open(Page page, String url) { return open(page, url, 30000); }
 
-    /** 범위 밖 차단(안전망): 외부로 넘어가는 문서 이동과 범위 밖으로 가는 쓰기 요청을 브라우저 단에서 막는다 */
-    static void scopeGuard(BrowserContext c, Cfg cfg) {
+    /** 브라우저가 보내는 모든 요청을 검사한다. 범위 밖(3.8.4)과 제외 범위, 안전 모드(2.4.4)에 걸리면 서버로 보내지 않는다 */
+    static Guard.Who scopeGuard(BrowserContext c, Cfg cfg) {
         trackNet(c, cfg);
-        c.route((String u) -> isHttp(u) && !inScope(u, cfg.scope), route -> {
-            Request req = route.request();
-            boolean nav = or(req::isNavigationRequest, false) || req.resourceType().equals("document");
-            if (nav || !READ.contains(req.method())) ok(() -> route.abort("blockedbyclient")); else ok(route::resume);
-        });
-        // 범위 안 주소가 서버 리다이렉트로 밖을 가리키면 따라가기 전에 막는다. 막으면 빈 화면을 주고 원래 상태 코드는 x-apimapper-status 에 남긴다
+        Guard.Who who = Guard.who(c);
+        // 범위 안 주소가 서버 리다이렉트로 밖이나 제외 범위를 가리키면 따라가기 전에 막는다. 막으면 빈 화면을 주고 원래 상태 코드는 x-apimapper-status 에 남긴다
         c.route((String u) -> isHttp(u) && inScope(u, cfg.scope) && !isAsset(u) && !isPolling(u), route -> {
             Request req = route.request();
-            if (!req.method().equals("GET") || !req.resourceType().equals("document")) { ok(route::fallback); return; }
+            boolean step = !cfg.excluded.isEmpty();
+            if (!req.method().equals("GET") && !step || !req.resourceType().equals("document")) { ok(route::fallback); return; }
             try {
                 APIResponse resp = route.fetch(new Route.FetchOptions().setMaxRedirects(0));
                 String loc = resp.headers().get("location");
                 String dest = loc != null && resp.status() >= 300 && resp.status() < 400 ? U.of(loc, req.url()).href() : null;
-                if (dest != null && isHttp(dest) && !inScope(dest, cfg.scope)) {
+                if (dest != null && isHttp(dest) && (!inScope(dest, cfg.scope) || Guard.excluded(dest, cfg))) {
+                    if (!inScope(dest, cfg.scope)) Progress.blocked("GET", dest); else who.onRedirect.accept(dest);
                     route.fulfill(new Route.FulfillOptions().setStatus(200).setContentType("text/html").setBody("").setHeaders(Map.of("location", loc, "x-apimapper-status", String.valueOf(resp.status()))));
                     return;
                 }
+                if (step && dest != null && isHttp(dest) && resp.status() != 307 && resp.status() != 308) {
+                    // 브라우저가 알아서 따라가는 리다이렉트는 검사할 수 없다. 화면이 직접 옮겨 가게 해서 한 번씩 검사한다
+                    Map<String, String> h = new LinkedHashMap<>(resp.headers()); h.keySet().removeIf(k -> k.matches("location|content-.*|transfer-encoding")); h.put("x-apimapper-status", String.valueOf(resp.status())); h.put(HOP, "1");
+                    route.fulfill(new Route.FulfillOptions().setStatus(200).setContentType("text/html").setHeaders(h).setBody("<script>location.replace(" + M.writeValueAsString(dest).replace("<", "\\u003c") + ")</script>"));
+                    return;
+                }
                 route.fulfill(new Route.FulfillOptions().setResponse(resp));
-            } catch (RuntimeException e) { ok(route::abort); }
+            } catch (Exception e) { ok(route::abort); }
         });
+        c.route((String u) -> isHttp(u) && (!isAsset(u) || !inScope(u, cfg.scope) || Guard.excluded(u, cfg)), route -> { // 나중에 등록한 것이 먼저 돈다
+            Request req = route.request(); String url = req.url(), m = req.method(), rt = req.resourceType();
+            Guard.Zone z = Guard.zone(url, cfg);
+            boolean nav = or(req::isNavigationRequest, false) || rt.equals("document");
+            if (z != Guard.Zone.IN && nav || z == Guard.Zone.OUT && !(READ.contains(m) && (isAsset(url) || rt.matches("stylesheet|script|font")))) {
+                Progress.blocked(m, url); ok(() -> route.abort("blockedbyclient")); return;
+            }
+            String why = z == Guard.Zone.OUT ? null : Guard.why(cfg, who, m, url, READ.contains(m) ? null : bodyOf(req));
+            if (why == null) { ok(route::fallback); return; }
+            if (who.onBlocked != null && !isAsset(url) && !isPolling(url)) ok(() -> who.onBlocked.accept(req, why));
+            ok(() -> route.abort("aborted"));
+        });
+        if (cfg.crawl.readOnly || !cfg.excluded.isEmpty()) // 웹소켓으로 나가는 말은 읽기인지 알 수 없다. 여기서 서버로 잇지 않으면 아무것도 나가지 않는다
+            c.routeWebSocket((String u) -> cfg.crawl.readOnly || Guard.excluded(u.replaceFirst("^ws", "http"), cfg) || Guard.zone(u.replaceFirst("^ws", "http"), cfg) == Guard.Zone.OUT, ws -> { });
+        return who;
     }
 
     // ---------- 브라우저 없이 보내는 요청 ----------
-    static final HttpClient HTTP = client(HttpClient.Redirect.NEVER), HTTP_FOLLOW = client(HttpClient.Redirect.NORMAL);
+    static final HttpClient HTTP = client(HttpClient.Redirect.NEVER), HTTP_FOLLOW = client(HttpClient.Redirect.NEVER);
     private static HttpClient client(HttpClient.Redirect r) {
         return HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).followRedirects(r).connectTimeout(Duration.ofSeconds(8))
                 .executor(Executors.newCachedThreadPool(x -> { Thread t = new Thread(x, "http"); t.setDaemon(true); return t; })).build();
@@ -226,7 +264,17 @@ public final class Util {
         String h(String k) { return headers.entrySet().stream().filter(e -> e.getKey().equalsIgnoreCase(k)).map(e -> String.join(", ", e.getValue())).findFirst().orElse(null); }
         String ct() { String c = h("content-type"); return c == null ? "" : c; }
     }
+    /** 리다이렉트도 한 번씩 검사하며 따라간다. 범위 밖이나 제외 범위로는 보내지 않고 status 0 을 돌려준다 */
     static Res send(HttpClient c, String method, String url, Map<String, String> headers, String body, int timeoutMs) {
+        for (int hop = 0; ; hop++) {
+            if (!Guard.mayCall(method, url, body)) return new Res(0, Map.of(), "");
+            Res r = once(c, method, url, headers, body, timeoutMs);
+            String loc = r.h("location");
+            if (c != HTTP_FOLLOW || hop >= 10 || r.status() < 300 || r.status() > 399 || loc == null) return r;
+            url = U.of(loc, url).href();
+        }
+    }
+    private static Res once(HttpClient c, String method, String url, Map<String, String> headers, String body, int timeoutMs) {
         CompletableFuture<HttpResponse<byte[]>> f = null;
         try {
             var b = HttpRequest.newBuilder(U.uri(url)).timeout(Duration.ofMillis(timeoutMs));

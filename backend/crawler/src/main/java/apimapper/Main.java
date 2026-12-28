@@ -27,12 +27,12 @@ public final class Main {
             List<String> a = List.of(args);
             String file = a.stream().filter(x -> x.endsWith(".json")).findFirst().orElse("config.json");
             only = opt(a, "--only"); String rf = opt(a, "--roles"); roleFilter = rf == null ? null : List.of(rf.split(",")); noDestructive = a.contains("--no-destructive");
-            cfg = Cfg.load(Paths.get(file)); Files.createDirectories(cfg.out);
+            cfg = Cfg.load(Paths.get(file)); Guard.active = cfg; Files.createDirectories(cfg.out);
             Map<String, Object> meta = new LinkedHashMap<>(); meta.put("target", cfg.target); meta.put("profile", cfg.profile); meta.put("engineOnly", cfg.engineOnly); meta.put("only", only); meta.put("roleNames", cfg.roles.stream().map(r -> r.name).toList());
             Progress.init(cfg.out, meta);
             run();
             System.exit(0);
-        } catch (Throwable e) { e.printStackTrace(); System.exit(1); }
+        } catch (Throwable e) { var w = new java.io.StringWriter(); e.printStackTrace(new java.io.PrintWriter(w)); System.err.println(Mask.text(w.toString())); System.exit(1); }
     }
     private static String opt(List<String> a, String n) { int i = a.indexOf(n); return i >= 0 && i + 1 < a.size() ? a.get(i + 1) : null; }
 
@@ -82,12 +82,8 @@ public final class Main {
         };
         Runnable startDisp = () -> { // 첫 로그인 계정이 끝나면 바로 시작해 남은 계정, 상태 변경 단계와 겹쳐 돈다
             synchronized (lock) {
-                if (dispT.get() != null || !cfg.crawl.disposableAccount || roleFilter != null && !roleFilter.contains("disposable")) return;
-                List<Summary> known = Arrays.stream(done).filter(Objects::nonNull).map(Done::sum).toList();
-                Pattern acct = rx("비밀번호|password|reset|초기화|탈퇴|withdraw|계정|account");
-                List<String> focus = new ArrayList<>(known.stream().flatMap(c -> c.deferred.stream()).filter(d -> !d.inHeader && has(acct, d.text)).map(d -> d.url).distinct().limit(10).toList());
-                String loginKey = cfg.login.url == null ? null : U.of(cfg.login.url, cfg.target).href();
-                known.stream().flatMap(c -> c.pwPages.stream()).forEach(u -> { if (!u.equals(loginKey) && !focus.contains(u) && focus.size() < 16) focus.add(u); });
+                if (dispT.get() != null || !cfg.crawl.disposableAccount || checked() != null || roleFilter != null && !roleFilter.contains("disposable")) return;
+                List<String> focus = focus(Arrays.stream(done).filter(Objects::nonNull).map(Done::sum).toList());
                 log("[disposable] 시작 (먼저 들를 화면 " + focus.size() + "개)");
                 dispT.set(thread("disposable", () -> { try (Session b = new Session(cfg)) { List<Exchange> sink = new ArrayList<>(); disp[0] = new Done(sink, new Disposable(cfg, b.browser, sink).run(seeds, focus)); } }));
             }
@@ -100,8 +96,8 @@ public final class Main {
         startDisp.run();
         for (Done d : done) { exchanges.addAll(d.sink); crawls.add(d.sum); }
 
-        if (!cfg.crawl.consumeKeywords.isEmpty()) { // 상태 변경 단계: 미뤄 둔 수락, 거절, 반려, 마감을 권한마다 실행 (재검증 전)
-            Progress.stage("consume");
+        if (!cfg.crawl.consumeKeywords.isEmpty() && !cfg.crawl.readOnly) { // 안전 모드에서는 크롤 중의 모의 실행이 이미 기록했다. 상태 변경 단계: 미뤄 둔 수락, 거절, 반려, 마감을 권한마다 실행 (재검증 전)
+            Progress.stage("disposable");
             thread("consume", () -> { try (Session b = new Session(cfg)) {
                 int rot = 0;
                 for (Cfg.Role role : order) {
@@ -117,6 +113,32 @@ public final class Main {
             exchanges.addAll(disp[0].sink); crawls.add(disp[0].sum);
             writeJson(f("03-exchanges.json"), exchanges); writeJson(f("03-crawls.json"), crawls);
         }
+        Cfg.Role c = checked();
+        if (c != null && !onlyOne(c)) { // 같은 역할에 다른 계정이 있으면 권한 확인 전에 실행한다
+            c.spent = true;
+            useChecked(c, disc, kat, exchanges);
+            writeJson(f("03-exchanges.json"), exchanges);
+        }
+    }
+    /** 비밀번호 변경과 탈퇴가 있을 만한 화면 */
+    static List<String> focus(List<Summary> known) {
+        Pattern acct = rx("비밀번호|password|reset|초기화|탈퇴|withdraw|계정|account");
+        List<String> focus = new ArrayList<>(known.stream().flatMap(c -> c.deferred.stream()).filter(d -> !d.inHeader && has(acct, d.text)).map(d -> d.url).distinct().limit(10).toList());
+        String loginKey = cfg.login.url == null ? null : U.of(cfg.login.url, cfg.target).href();
+        known.stream().flatMap(c -> c.pwPages.stream()).forEach(u -> { if (!u.equals(loginKey) && !focus.contains(u) && focus.size() < 16) focus.add(u); });
+        return focus;
+    }
+    /** 일회용으로 체크한 계정 하나 (3.3.7). 같은 역할에 다른 계정이 남는 것을 먼저 고른다. 없으면 null */
+    static Cfg.Role checked() {
+        if (!cfg.crawl.disposableAccount || roleFilter != null) return null;
+        List<Cfg.Role> l = cfg.roles.stream().filter(r -> r.username != null && cfg.crawl.disposableRoles.contains(r.name)).toList();
+        return l.stream().filter(r -> !onlyOne(r)).findFirst().orElse(l.isEmpty() ? null : l.get(0));
+    }
+    static boolean onlyOne(Cfg.Role r) { return cfg.roles.stream().noneMatch(o -> o != r && o.username != null && o.level == r.level && !cfg.crawl.disposableRoles.contains(o.name)); }
+    static void useChecked(Cfg.Role c, Discovered disc, Katana kat, List<Exchange> to) {
+        List<String> seeds = Normalize.routeSeeds(disc, kat, cfg, cfg.apiPrefix).stream().limit(150).toList(), focus = focus(crawls);
+        log("[disposable] 일회용으로 체크한 계정 사용: " + c.name);
+        thread("disposable", () -> { try (Session b = new Session(cfg)) { new Disposable(cfg, b.browser, to).run(seeds, focus, c); } }).join();
     }
     interface IntConsumerX { void accept(int i); }
 
@@ -124,8 +146,10 @@ public final class Main {
         long t0 = System.currentTimeMillis();
         Fp fp; DiscFile df;
         if (only == null || only.equals("crawl")) {
+            Progress.stage("fingerprint");
+            fp = Discover.fingerprint(cfg);
             Progress.stage("discover");
-            fp = Discover.fingerprint(cfg); df = new DiscFile();
+            df = new DiscFile();
             if (cfg.discover.jsBundles) df.discovered = Discover.scanBundles(cfg, fp);
             if (cfg.discover.useKatana) df.katana = Discover.katana(cfg);
             writeJson(f("01-fingerprint.json"), fp); writeJson(f("02-discovered.json"), df);
@@ -157,13 +181,15 @@ public final class Main {
             writeJson(f("04-replay.json"), rp);
         }
         if (cfg.apiPrefix.isEmpty()) cfg.apiPrefix = prefix;
+        List<Exchange> late = new ArrayList<>();
         if (cfg.crawl.destructivePhase && !noDestructive && !"report".equals(only)) {
             Progress.stage("destructive");
-            List<Exchange> extra = new ArrayList<>();
-            thread("destructive", () -> destructive(roles, extra)).join();
-            writeJson(f("05-destructive-exchanges.json"), extra);
+            thread("destructive", () -> destructive(roles, late)).join();
         }
-        List<Exchange> extra = readJson(f("05-destructive-exchanges.json"), XS, List.of());
+        Cfg.Role last = checked();
+        if (last != null && onlyOne(last) && !noDestructive && (only == null || only.equals("destructive"))) useChecked(last, df.discovered, df.katana, late); // 역할에 하나뿐인 계정은 권한 확인이 끝난 뒤에
+        if (!late.isEmpty()) writeJson(f("05-destructive-exchanges.json"), late);
+        List<Exchange> extra = !late.isEmpty() ? late : readJson(f("05-destructive-exchanges.json"), XS, List.of());
         if (!extra.isEmpty()) {
             Set<String> before = Stream.concat(inv.stream().map(e -> e.key), rp.results.stream().map(r -> r.key)).collect(Collectors.toSet());
             List<Exchange> both = new ArrayList<>(exchanges); both.addAll(extra);
@@ -244,7 +270,7 @@ public final class Main {
     /** 삭제 단계: 앞(높은 권한부터 하위 항목 삭제, 두 바퀴) → 뒤(낮은 권한부터 나머지) */
     static void destructive(List<Cfg.Role> roles, List<Exchange> extra) {
         Set<String> answered = exchanges.stream().filter(x -> !x.method.equals("GET") && x.status > 0 && x.status < 400).map(x -> Crawl.apiKey(x.method, x.url)).collect(Collectors.toSet());
-        List<Cfg.Role> up = roles.stream().filter(r -> !r.disposable).sorted(Comparator.comparingInt(r -> r.level)).toList(), down = new ArrayList<>(up);
+        List<Cfg.Role> up = roles.stream().filter(r -> !r.disposable && !r.spent).sorted(Comparator.comparingInt(r -> r.level)).toList(), down = new ArrayList<>(up);
         Collections.reverse(down);
         java.util.function.Function<String, List<String>> dels = n -> crawls.stream().filter(c -> c.role.equals(n)).flatMap(c -> c.deferred.stream()).filter(d -> d.api != null).flatMap(d -> d.api.stream()).filter(k -> k.startsWith("DELETE ")).toList();
         try (Session b = new Session(cfg)) {

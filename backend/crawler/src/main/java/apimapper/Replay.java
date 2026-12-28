@@ -24,8 +24,8 @@ final class Replay {
 
     Replay(Cfg cfg, List<Cfg.Role> all, Map<String, AuthInfo> auth) {
         this.cfg = cfg; this.auth = auth;
-        roles = all.stream().filter(r -> !r.disposable).toList(); // 일회용 계정은 이미 탈퇴했다
-        roles.forEach(r -> level.put(r.name, r.level));
+        roles = all.stream().filter(r -> !r.disposable && !r.spent).toList(); // 일회용 계정은 이미 탈퇴했다
+        all.stream().filter(r -> !r.disposable).forEach(r -> level.put(r.name, r.level));
         top = roles.stream().sorted((a, b) -> b.level - a.level).findFirst().orElse(null);
     }
 
@@ -34,7 +34,7 @@ final class Replay {
         Map<String, AuthInfo> out = new LinkedHashMap<>();
         try (Session s = new Session(cfg)) {
             for (Cfg.Role role : roles) {
-                if (role.disposable) continue;
+                if (role.disposable || role.spent) continue;
                 AuthInfo a = new AuthInfo(); out.put(role.name, a);
                 if (role.username == null) continue;
                 BrowserContext c = s.browser.newContext(new com.microsoft.playwright.Browser.NewContextOptions().setIgnoreHTTPSErrors(true));
@@ -130,7 +130,8 @@ final class Replay {
         Sample sm = (good.isEmpty() ? usable : good).stream().sorted((a, b) -> level.get(b.role) - level.get(a.role)).findFirst().get(); // 가장 높은 권한이 성공한 샘플
         row.sampleUrl = sm.url; row.sampleRole = sm.role;
         boolean safe = READ.contains(ep.method);
-        boolean testable = cfg.replay.methods.stream().anyMatch(m -> m.equalsIgnoreCase(ep.method)) || cfg.replay.allowUnsafeMethods && !safe && !has(NEVER, ep.template);
+        boolean wanted = cfg.replay.methods.stream().anyMatch(m -> m.equalsIgnoreCase(ep.method)) || cfg.replay.allowUnsafeMethods && !safe && !ep.method.equals("DELETE") && !has(NEVER, ep.template);
+        boolean testable = wanted && Guard.mayCall(ep.method, sm.url, sm.postData); // 삭제, 결제, 제외 범위는 다시 보내지 않는다 (3.7.2)
         String owner = shape(sm.resBody);
         Map<String, Cell> cells = new ConcurrentHashMap<>();
         java.util.function.Consumer<Cfg.Role> one = role -> {
@@ -144,7 +145,7 @@ final class Replay {
         // 조회는 계정별로 동시에, 쓰기는 앞 계정의 결과가 뒤 계정에 영향을 주므로 차례로
         if (safe) { var fs = roles.stream().map(r -> pool.submit(() -> one.accept(r))).toList(); fs.forEach(Replay::join); } else roles.forEach(one);
         roles.forEach(r -> row.roles.put(r.name, cells.get(r.name)));
-        if (testable) { // 하위 권한 요청에 상위 권한의 헤더 값을 넣어 본다
+        if (testable && cfg.replay.tamperHeaders) { // 하위 권한 요청에 상위 권한의 헤더 값을 넣어 본다
             Map<String, String> hs = new LinkedHashMap<>();
             sm.rawReqHeaders.forEach((k, v) -> { if (k.toLowerCase(Locale.ROOT).startsWith("x-") && has(PRIV, k)) hs.put(k, v); });
             cfg.privHeaders.forEach((k, v) -> { if (hs.keySet().stream().noneMatch(k::equalsIgnoreCase)) hs.put(k, v); });
@@ -179,6 +180,7 @@ final class Replay {
         return v;
     }
     private void probe(Candidate c, List<Cfg.Role> quick, Queue<Candidate> q, Set<String> seenT, List<ProbeRow> out) {
+        if (!Guard.mayCall("GET", c.url != null ? c.url : U.of(c.template.replaceAll("\\{[a-z]+\\}", "1"), cfg.target).href(), null)) return;
         ProbeRow row = new ProbeRow(); row.template = c.template; row.source = c.source;
         row.url = c.url != null ? c.url : U.of(c.template.replaceAll("\\{[a-z]+\\}", "1"), cfg.target).href();
         String url = row.url;

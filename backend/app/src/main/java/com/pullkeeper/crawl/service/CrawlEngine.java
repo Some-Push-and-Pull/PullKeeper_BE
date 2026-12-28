@@ -8,7 +8,6 @@ import com.pullkeeper.project.service.TargetRoleReader;
 import com.pullkeeper.project.service.TargetRoleReader.RoleAccounts;
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
-import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -114,22 +113,23 @@ public class CrawlEngine {
 		config.put("outDir", run.getResultDir());
 		config.put("roles", engineRoles);
 		config.put("login", Map.of("successNotUrlContains", "login"));
-		config.put("crawl", Map.of(
-				"maxPagesPerRole", 150, "maxActionsPerRole", 1200, "maxMinutesPerRole", 25, "parallelRoles", 4,
-				"denyUrlPatterns", denyPatterns(target, (List<?>) run.getConfigSnapshotJson().get("excludedPaths")),
-				"submitForms", full, "destructivePhase", full, "disposableAccount", full));
+		Map<String, Object> crawl = new LinkedHashMap<>(Map.of(
+				"maxPagesPerRole", 150, "maxActionsPerRole", 1200, "maxMinutesPerRole", 25, "parallelRoles", 4));
+		crawl.put("denyUrlPatterns", List.of("/logout"));
+		// 제외 범위는 두 모드 모두 어떤 요청도 보내지 않는다 (2.4.4)
+		crawl.put("excludedPaths", run.getConfigSnapshotJson().get("excludedPaths"));
+		// 안전 모드에서도 폼은 눌러 본다. 나가는 요청을 엔진이 막고 내용만 기록한다 (3.3.6)
+		crawl.put("readOnly", !full);
+		crawl.put("submitForms", true);
+		crawl.put("destructivePhase", full);
+		crawl.put("disposableAccount", full);
+		crawl.put("disposableRoles", roles.stream().flatMap(r -> r.accounts().stream()
+				.filter(TargetAccount::isDisposable).map(a -> engineName(r, a))).toList());
+		config.put("crawl", crawl);
 		config.put("discover", Map.of("useKatana", false));
-		config.put("replay", Map.of("allowUnsafeMethods", full));
+		// 권한 값을 바꿔 보내는 일은 자동 진단에서 한다 (3.7.2)
+		config.put("replay", Map.of("allowUnsafeMethods", full, "tamperHeaders", false));
 		return config;
-	}
-
-	/** 엔진은 주소에 이 글자가 들어 있으면 가지 않는다. /a가 /api까지 막지 않게 호스트를 붙인다 */
-	static List<String> denyPatterns(String target, List<?> excludedPaths) {
-		URI uri = URI.create(target);
-		String origin = uri.getScheme() + "://" + uri.getRawAuthority();
-		return Stream.concat(Stream.of("/logout"), excludedPaths.stream().map(String::valueOf)
-				.map(p -> p.replaceAll("\\*+$", ""))
-				.map(p -> p.startsWith("/") ? origin + p : p)).toList();
 	}
 
 	/** 같은 역할에 계정이 여럿일 수 있어 역할 키#계정 번호로 적는다. 결과 파일에도 이 이름으로 나온다 */
@@ -151,7 +151,12 @@ public class CrawlEngine {
 		if (status == null || !status.has("stage")) {
 			return null;
 		}
-		String phase = status.get("stage").asString().split(":")[0];
+		// 단계 이름은 C.6의 8개. 엔진은 시작 직후 init, 끝나면 done을 적는다
+		String phase = switch (status.get("stage").asString().split(":")[0]) {
+			case "init" -> "fingerprint";
+			case "done" -> "report";
+			default -> status.get("stage").asString().split(":")[0];
+		};
 		JsonNode finished = read(dir.resolve("03-crawls.json"));
 		List<Map<String, Object>> roleProgress = roles.stream().map(r -> {
 			List<String> names = r.role().isAnonymous() ? List.of(r.role().getRoleKey())
@@ -160,8 +165,11 @@ public class CrawlEngine {
 					"state", roleState(names, status.path("roles"), finished),
 					"screenCount", names.stream().mapToInt(n -> status.path("roles").path(n).path("pages").asInt(0)).max().orElse(0));
 		}).toList();
-		// 막은 주소는 엔진이 아직 기록하지 않는다 (3.8.4). 기록하기 시작하면 여기서 옮긴다
-		onProgress.accept(Map.of("phase", phase, "roles", roleProgress, "blockedHosts", List.of()));
+		// 범위 밖이라 막은 주소와 횟수 (3.8.4)
+		List<Map<String, Object>> blockedHosts = new ArrayList<>();
+		status.path("blockedHosts").forEach(b -> blockedHosts.add(
+				Map.of("host", b.path("host").asString(""), "count", b.path("count").asInt(0))));
+		onProgress.accept(Map.of("phase", phase, "roles", roleProgress, "blockedHosts", blockedHosts));
 		return phase;
 	}
 

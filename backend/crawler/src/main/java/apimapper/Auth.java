@@ -37,7 +37,7 @@ final class Auth {
     static void sniff(BrowserContext c, Store st, Cfg cfg) {
         Pattern p = rx("^x-(?!requested-with)|csrf|xsrf");
         c.onRequest(req -> {
-            if (!inScope(req.url(), cfg.scope)) return; // 다른 사이트의 헤더가 인증 정보로 섞이지 않게
+            if (!Guard.apiScope(req.url(), cfg)) return; // 다른 사이트의 헤더가 인증 정보로 섞이지 않게
             Map<String, String> h = req.headers();
             if (h.get("authorization") != null) st.authorization = h.get("authorization");
             h.forEach((k, v) -> { if (has(p, k)) st.extraHeaders.put(k, v); });
@@ -45,7 +45,12 @@ final class Auth {
     }
     static String marker(Cfg cfg) { return cfg.login.successNotUrlContains == null || cfg.login.successNotUrlContains.isEmpty() ? "login" : cfg.login.successNotUrlContains; }
 
+    /** 안전 모드에서도 로그인 요청은 보낸다. 그동안만 문을 연다 */
     static Result login(BrowserContext ctx, Cfg cfg, Cfg.Role role) {
+        Guard.Who who = Guard.who(ctx); who.role = role;
+        try { return signIn(ctx, cfg, role, who); } finally { who.login = false; }
+    }
+    private static Result signIn(BrowserContext ctx, Cfg cfg, Cfg.Role role, Guard.Who who) {
         Page page = ctx.newPage();
         if (role.username == null || role.username.isEmpty()) return new Result(true, page, true, null, null);
         if (!findLogin(page, cfg)) { log("[auth:" + role.name + "] 로그인 폼을 찾지 못함"); return new Result(false, page, false, null, "login form not found"); }
@@ -55,6 +60,7 @@ final class Auth {
         user.fill(role.username);
         Locator pw = page.locator("input[type=password]:visible").first();
         pw.fill(role.password);
+        who.login = true;
         Locator submit = page.locator("button[type=submit]:visible, input[type=submit]:visible").first();
         // 안내 창이 버튼을 가리면 2초만 시도하고 Enter 로 넘어간다
         if (cnt(submit) == 0 || !ok(() -> submit.click(new Locator.ClickOptions().setTimeout(2000)))) pw.press("Enter");

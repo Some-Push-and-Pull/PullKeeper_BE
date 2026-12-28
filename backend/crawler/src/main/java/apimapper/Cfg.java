@@ -10,7 +10,10 @@ import java.util.regex.Pattern;
 
 /** 설정 파일(config.*.json)과 공통 사전(profiles/general.json), 대상 프로필을 합친 실행 설정 */
 public class Cfg implements Cloneable {
-    public static class Role { public String name, username, password; public int level; public boolean disposable; }
+    public static class Role { public String name, username, password; public int level; public boolean disposable;
+        /** registered: 일회용으로 체크해 등록한 계정. spent: 이미 탈퇴에 써서 다시 부르기에 쓸 수 없는 계정 */
+        transient boolean registered, spent;
+    }
     public static class Login { public String url, successNotUrlContains; }
     public static class Limits { public Integer maxPages, maxActions; public Double maxMinutes; }
     public static class Crawl implements Cloneable {
@@ -18,13 +21,19 @@ public class Cfg implements Cloneable {
                 maxClicksPerPage = 80, maxSameTemplate = 3, maxSameKind = 2, maxRevisits = 40;
         public double maxMinutesPerRole = 12;
         public boolean destructivePhase, disposableAccount, screenshots = true, submitForms = true, headless = true, dryRunDanger = true, holdDeletes = true, allowPasswordForms;
+        /** 안전 모드: 조회만 보내고 나머지는 막아 기록한다 */
+        public boolean readOnly;
+        /** 진단 제외 범위. 화면 이동뿐 아니라 모든 요청에 적용한다. 줄마다 경로나 URL 하나, 끝의 *는 그 아래 전부 */
+        public List<String> excludedPaths = List.of();
+        /** 일회용으로 체크한 계정의 역할 이름(roles[].name). 있으면 새로 가입하지 않는다 */
+        public List<String> disposableRoles = List.of();
         public String crawlOrder = "high-first", dummyEmail;
         public List<String> denyUrlPatterns = List.of(), startUrls = List.of(), dummyEmails, denyKeywords = List.of(), hardDenyKeywords = List.of(), selfDestroyKeywords = List.of(), consumeKeywords = List.of();
         public Limits disposable = new Limits();
         public Crawl copy() { try { return (Crawl) clone(); } catch (CloneNotSupportedException e) { throw new RuntimeException(e); } }
     }
     public static class Discover { public boolean useKatana = true, jsBundles = true, probeWellKnown = true, dictionaryProbe = true; }
-    public static class Replay { public List<String> methods = List.of("GET", "HEAD"); public boolean allowUnsafeMethods; public int delayMs = 50, concurrency = 6; }
+    public static class Replay { public List<String> methods = List.of("GET", "HEAD"); public boolean allowUnsafeMethods, tamperHeaders = true; /* tamperHeaders: 권한 헤더 값을 바꿔 보내 보기 */ public int delayMs = 50, concurrency = 6; }
     public static class Probe { public List<String> childWords = List.of(), suffixWords = List.of(); public int maxProbes = 1500; }
 
     public String target, outDir, profile;
@@ -38,6 +47,8 @@ public class Cfg implements Cloneable {
 
     // 실행 중 채우는 값
     transient Path out;
+    transient List<Guard.Rule> excluded = List.of();
+    transient Guard.Owned owned = new Guard.Owned(); // 도구가 만든 데이터. 여러 계정 스레드가 같이 쓴다
     transient Probe probe = new Probe();
     transient Pattern exemptRx, SUBMIT, CANCEL, EXIT;
     transient String apiPrefix = "";
@@ -55,7 +66,10 @@ public class Cfg implements Cloneable {
     static Cfg load(Path file) throws Exception {
         Cfg c = Util.M.readValue(file.toFile(), Cfg.class);
         if (c.login == null) c.login = new Login();
-        if (c.scope == null) c.scope = List.of(U.of(c.target).host);
+        if (c.scope == null) c.scope = List.of(U.of(c.target).hostname);
+        c.excluded = Guard.rules(c.crawl.excludedPaths);
+        c.roles.forEach(r -> Mask.add(r.password));
+        if (c.crawl.readOnly) { c.crawl.destructivePhase = c.crawl.disposableAccount = c.replay.allowUnsafeMethods = false; c.replay.methods = List.of("GET", "HEAD"); }
         c.out = Paths.get(c.outDir == null ? "out" : c.outDir).toAbsolutePath().normalize();
         // 단어 목록 = 공통 사전 + 대상 프로필 + 설정 값
         JsonNode g = Util.M.readTree(root().resolve("profiles/general.json").toFile());

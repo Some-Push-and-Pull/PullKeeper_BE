@@ -29,7 +29,7 @@ final class Normalize {
             if (mine < 2) {
                 Sample s = new Sample();
                 s.role = x.role; s.page = x.page; s.action = x.action; s.url = x.url; s.method = x.method; s.reqHeaders = maskHeaders(x.reqHeaders); s.rawReqHeaders = x.reqHeaders; s.postData = x.postData;
-                s.status = x.status; s.resHeaders = maskHeaders(x.resHeaders); s.resBody = x.resBody;
+                s.status = x.status; s.resHeaders = maskHeaders(x.resHeaders); s.resBody = x.resBody; s.blockReason = x.blockReason;
                 e.samples.add(s);
             }
         }

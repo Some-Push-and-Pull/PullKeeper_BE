@@ -18,7 +18,7 @@ public class FakeEngine {
 		String staff = text.replaceAll("(?s).*\"(role2#\\d+)\".*", "$1");
 		Files.writeString(dir.resolve("03-crawls.json"), "[{\"role\":\"anonymous\",\"ok\":true}]");
 		Files.writeString(dir.resolve("status.json"),
-				"{\"stage\":\"crawl:x\",\"roles\":{\"anonymous\":{\"pages\":2},\"" + staff + "\":{\"pages\":7}}}");
+				"{\"stage\":\"crawl:x\",\"blockedHosts\":[{\"host\":\"fonts.example.com\",\"count\":2}],\"roles\":{\"anonymous\":{\"pages\":2},\"" + staff + "\":{\"pages\":7}}}");
 		if (text.contains("/hang")) {
 			String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
 			Process child = new ProcessBuilder(java, "-cp", System.getProperty("java.class.path"),

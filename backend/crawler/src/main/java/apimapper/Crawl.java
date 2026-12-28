@@ -24,7 +24,7 @@ class Crawl {
     static final class State {
         String page, action = "load"; final List<Write> writes = new ArrayList<>();
         int retries, reqCount, pageWrites, held, heldDelete;
-        boolean hold, dryRun, allowDanger, inDialog, sawDisabled, needReset, filesStaged;
+        boolean hold, holdDanger, dryRun, allowDanger, inDialog, sawDisabled, needReset, filesStaged;
         String pwCurrent = "", pwNext = ""; Runnable onPasswordChanged; final Set<String> pwPages = new LinkedHashSet<>();
     }
 
@@ -45,7 +45,7 @@ class Crawl {
     boolean consume(String t) { String l = low(t).trim(); return l.length() <= 20 && any(cfg.crawl.consumeKeywords, l); }
     /** 하위 메뉴를 여는 항목은 누르면 메뉴만 펼쳐지므로 문구에 위험 단어가 있어도 위험이 아니다 */
     boolean dangerItem(Item it) { return !it.popup && danger(it.text); }
-    boolean deniedUrl(String u) { return cfg.crawl.denyUrlPatterns.stream().anyMatch(u::contains); }
+    boolean deniedUrl(String u) { return Guard.excluded(u, cfg) || cfg.crawl.denyUrlPatterns.stream().anyMatch(u::contains); }
 
     static String classOf(String sig) {
         return sig.replaceFirst("#\\d+\\z", "").replaceAll("\\s*\\(수정\\)", "").replaceAll("apimapper(-test| 테스트 항목 ?\\d*| 자동 입력 본문[^|]*)", "§").replaceAll("\\d+", "#");
@@ -416,10 +416,11 @@ class Crawl {
     private void onFinished(Request req) {
         try {
             String url = req.url(), m = req.method();
-            if (!inScope(url, cfg.scope) || isAsset(url)) return;
+            if (!Guard.apiScope(url, cfg) || isAsset(url)) return;
             Response res = req.response();
             if (res == null || !apiLike(req, res, cfg.apiPrefix)) return;
             String body = bodyText(res);
+            learn(req, res, body);
             count++;
             boolean noise = isPolling(url); int st = res.status();
             if (!noise) state.reqCount++;
@@ -431,43 +432,57 @@ class Crawl {
             sink.add(exchange(req, res, body));
         } catch (RuntimeException e) { /* 페이지가 닫힌 뒤 도착한 응답 */ }
     }
+    /** 도구가 만든 데이터와 내 번호를 기억한다. 나중에 지워도 되는 것을 가릴 때 쓴다 */
+    void learn(Request req, Response res, String body) {
+        ok(() -> { cfg.owned.learn(req.method(), req.url(), res.status(), body, res.headers().get("location")); Guard.learnSelf(Guard.who(context), req.url(), res.status(), body); });
+    }
     /** 쓰기 요청 보류: 위험 버튼 모의 실행 중에는 GET 이 아닌 요청 전부, 크롤 중에는 DELETE 를 항상. 기록만 하고 서버로 보내지 않는다 */
     private void onRoute(Route route) {
         Request req = route.request(); String m = req.method(), url = req.url(), pn = or(() -> U.of(url).pathname, "");
-        if (!READ.contains(m) && !has(cfg.exemptRx, pn) && (state.hold || cfg.crawl.holdDeletes && m.equals("DELETE"))) {
-            state.held++; count++; state.reqCount++;
-            if (m.equals("DELETE")) state.heldDelete++;
-            if (cfg.store != null) ok(() -> cfg.store.learnPath(pn));
-            Exchange x = exchangeHeld(req); sink.add(x);
-            ok(() -> route.abort("aborted"));
-            return;
-        }
-        ok(route::fallback);
+        String why = Guard.why(cfg, Guard.who(context), m, url, READ.contains(m) ? null : bodyOf(req));
+        if (why == null && !READ.contains(m) && !has(cfg.exemptRx, pn) && (state.hold || cfg.crawl.holdDeletes && m.equals("DELETE"))) why = Guard.DANGEROUS;
+        if (why == null) { ok(route::fallback); return; }
+        if (why.equals(Guard.SAFE_MODE) && state.holdDanger) why = Guard.DANGEROUS;
+        hold(req, why);
+        ok(() -> route.abort("aborted"));
     }
-    private Exchange exchangeHeld(Request req) {
+    void hold(Request req, String why) {
+        state.held++; count++; state.reqCount++;
+        if (req.method().equals("DELETE")) state.heldDelete++;
+        if (cfg.store != null && !why.equals(Guard.EXCLUDED)) ok(() -> cfg.store.learnPath(U.of(req.url()).pathname));
+        sink.add(exchangeHeld(req, why));
+    }
+    /** 서버가 제외 범위로 보내려 한 이동. 따라가지 않고 주소만 남긴다 */
+    void holdRedirect(String dest) {
+        Exchange x = new Exchange();
+        x.role = role.name; x.page = state.page; x.action = state.action; x.method = "GET"; x.url = dest; x.resourceType = "document"; x.held = true; x.blockReason = Guard.EXCLUDED; x.ts = System.currentTimeMillis();
+        sink.add(x);
+    }
+    Exchange exchangeHeld(Request req, String why) {
         Exchange x = new Exchange();
         x.role = role.name; x.page = state.page; x.action = state.action; x.method = req.method(); x.url = req.url(); x.resourceType = req.resourceType();
-        x.reqHeaders = new LinkedHashMap<>(or(req::allHeaders, req.headers())); x.postData = bodyOf(req); x.held = true; x.ts = System.currentTimeMillis();
+        x.reqHeaders = new LinkedHashMap<>(or(req::allHeaders, req.headers())); x.postData = bodyOf(req); x.held = true; x.blockReason = why; x.ts = System.currentTimeMillis();
         return x;
     }
 
     Summary run(Browser browser, List<String> seeds) {
         t0 = System.currentTimeMillis();
         context = browser.newContext(ctxOpts(true));
-        scopeGuard(context, cfg);
+        Guard.Who who = scopeGuard(context, cfg); who.role = role; who.onBlocked = this::hold; who.onRedirect = this::holdRedirect;
         context.setDefaultTimeout(5000);
         Auth.Store as = new Auth.Store(); Auth.sniff(context, as, cfg);
         if (role.disposable) {
-            state.pwCurrent = role.password; state.pwNext = role.password.replaceFirst("!?\\z", "") + "N1!";
+            state.pwCurrent = role.password; state.pwNext = role.password.replaceFirst("!?\\z", "") + "N1!"; Mask.add(role.password); Mask.add(state.pwNext);
             state.onPasswordChanged = () -> {
-                role.password = state.pwNext; state.pwCurrent = role.password; state.pwNext = role.password.replaceFirst("N1!\\z", "") + "M2!";
+                role.password = state.pwNext; state.pwCurrent = role.password; state.pwNext = role.password.replaceFirst("N1!\\z", "") + "M2!"; Mask.add(state.pwNext);
                 log("[crawl:" + role.name + "] 비밀번호 변경 감지 → 이후 재로그인은 새 비밀번호 사용");
             };
         }
         if (DEBUG) context.onRequest(r -> { if (!r.method().equals("GET") && !r.url().contains("socket.io")) log("[debug]   req " + r.method() + " " + cut(r.url(), 100)); });
         stamp();
         context.onRequestFinished(this::onFinished);
-        context.route((String u) -> inScope(u, cfg.scope) && !isAsset(u) && !isPolling(u), this::onRoute);
+        context.route((String u) -> isHttp(u) && inScope(u, cfg.scope) && !isAsset(u) && !isPolling(u), this::onRoute);
+        context.route((String u) -> isHttp(u) && Guard.zone(u, cfg) == Guard.Zone.SIBLING && !isAsset(u) && !isPolling(u), r -> { if (r.request().resourceType().equals("document")) ok(r::fallback); else onRoute(r); });
 
         auth = Auth.login(context, cfg, role);
         page = auth.page();
@@ -540,6 +555,7 @@ class Crawl {
     }
     private void goTo(String url) {
         openHeader = null; state.action = "load"; state.page = pageKey(url);
+        if (Guard.excluded(url, cfg)) { ok(() -> page.navigate("about:blank")); return; }
         Response resp = openFresh(page, url, 15000);
         lastDoc = resp == null ? null : squash(bodyText(resp));
         settle(page, 5000);
@@ -621,7 +637,7 @@ class Crawl {
             if (loc == null) { dryFails.merge(k, 1, Integer::sum); return false; }
             clicked.add(k); dryDone.add(it.sig);
             cookies = or(context::cookies, null); web = or(() -> page.evaluate(js("saveWeb")), null); saved = true; // 브라우저 저장소만 지우는 로그아웃 대비
-            state.hold = state.dryRun = state.allowDanger = true;
+            state.hold = state.dryRun = state.allowDanger = true; state.holdDanger = danger(it.text);
             state.action = "dryrun:" + it.text;
             click(loc, 2500);
             settle(page, 1500);
@@ -632,7 +648,7 @@ class Crawl {
             String now = page.url();
             if (!selfDestroy(it.text) && !now.equals(here) && inScope(now, cfg.scope) && !visited.contains(pageKey(now)) && !queue.contains(now)) queue.add(now);
         } finally {
-            state.hold = state.dryRun = state.allowDanger = state.inDialog = false;
+            state.hold = state.holdDanger = state.dryRun = state.allowDanger = state.inDialog = false;
             if (saved) {
                 final List<Cookie> cs = cookies; final Object w = web;
                 if (cs != null) { ok(context::clearCookies); ok(() -> context.addCookies(cs)); }
