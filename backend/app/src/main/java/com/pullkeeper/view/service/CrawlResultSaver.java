@@ -26,13 +26,14 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.json.JsonMapper;
 
-/** 엔진의 결과 파일을 테이블로 옮긴다 (2.4.3의 저장 부분, C.6의 표). 화면, API, 역할별 권한까지 저장 */
+/** 엔진의 결과 파일을 테이블로 옮긴다 (2.4.3의 저장 부분, C.6의 표). 요청과 응답은 ExchangeSaver가 저장 */
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -46,6 +47,7 @@ public class CrawlResultSaver {
 	private final EndpointSourceRepository endpointSources;
 	private final EndpointParamRepository endpointParams;
 	private final EndpointRoleAccessRepository endpointRoleAccesses;
+	private final ExchangeSaver exchangeSaver;
 
 	/** 저장 전에 모으는 API 하나. replayed는 역할별 재호출 결과 */
 	private record Found(String method, String host, String template, Set<CollectSource> sources, EndpointParams params,
@@ -64,8 +66,9 @@ public class CrawlResultSaver {
 	 */
 	@Transactional
 	public void save(CrawlRun run) {
-		// TODO: 요청과 응답(exchanges), 화면별 API(screen_endpoints)는 T9, 화면 진입 판정과 화면 이동 파일은 T12에서 추가
-		EngineResult result = reader.read(Path.of(run.getResultDir()));
+		// TODO: 화면 진입 판정과 화면 이동 파일은 T12에서 추가
+		Path dir = Path.of(run.getResultDir());
+		EngineResult result = reader.read(dir);
 		RunRoles roles = new RunRoles(run.getConfigSnapshotJson());
 		Set<String> failedNames = new HashSet<>();
 		Set<RunRoles.Role> failedRoles = new HashSet<>();
@@ -80,13 +83,14 @@ public class CrawlResultSaver {
 		// 같은 역할의 계정이 모두 실패해야 그 역할의 로그인 실패
 		failedRoles.removeAll(loggedIn);
 
-		int screenCount = saveScreens(run.getId(), result, roles, failedRoles);
+		Map<String, Long> screenIds = saveScreens(run.getId(), result, roles, failedRoles);
 		List<Found> found = collect(result, roles, failedNames);
-		saveEndpoints(run.getId(), found, roles, failedRoles);
-		log.info("엔진 결과 저장 runId={} 화면={} API={} 역할={}", run.getId(), screenCount, found.size(), roles.all().size());
+		Map<String, Long> endpointIds = saveEndpoints(run.getId(), found, roles, failedRoles);
+		exchangeSaver.save(dir, result, roles, failedNames, screenIds, endpointIds);
+		log.info("엔진 결과 저장 runId={} 화면={} API={} 역할={}", run.getId(), screenIds.size(), found.size(), roles.all().size());
 	}
 
-	private int saveScreens(Long runId, EngineResult result, RunRoles roles, Set<RunRoles.Role> failedRoles) {
+	private Map<String, Long> saveScreens(Long runId, EngineResult result, RunRoles roles, Set<RunRoles.Role> failedRoles) {
 		Map<String, Map<RunRoles.Role, String>> captures = new LinkedHashMap<>();
 		Map<String, Set<RunRoles.Role>> tried = new HashMap<>();
 		for (EngineResult.Crawl crawl : result.crawls()) {
@@ -123,7 +127,7 @@ public class CrawlResultSaver {
 			}
 		}
 		screenRoleViews.saveAll(views);
-		return saved.size();
+		return saved.stream().collect(Collectors.toMap(Screen::getRouteTemplate, Screen::getId));
 	}
 
 	/** 캡처 경로는 결과 폴더 안의 상대 경로만 저장. 나중에 파일을 내려줄 때 폴더 밖을 열지 못하게 함 */
@@ -190,7 +194,7 @@ public class CrawlResultSaver {
 		});
 	}
 
-	private void saveEndpoints(Long runId, List<Found> found, RunRoles roles, Set<RunRoles.Role> failedRoles) {
+	private Map<String, Long> saveEndpoints(Long runId, List<Found> found, RunRoles roles, Set<RunRoles.Role> failedRoles) {
 		List<String> prefix = PathTemplates.commonPrefix(found.stream().map(Found::template).toList());
 		List<Endpoint> saved = endpoints.saveAll(found.stream().map(f -> Endpoint.builder()
 				.crawlRunId(runId)
@@ -231,5 +235,6 @@ public class CrawlResultSaver {
 		endpointSources.saveAll(sources);
 		endpointParams.saveAll(params);
 		endpointRoleAccesses.saveAll(accesses);
+		return saved.stream().collect(Collectors.toMap(e -> e.getMethod() + " " + e.getPathTemplate(), Endpoint::getId));
 	}
 }
