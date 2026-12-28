@@ -5,7 +5,7 @@
 ## 한눈에 보기
 
 - 공통 코드, DB, 프로젝트 예시, 크롤러 실행까지 돌아간다. 나머지 모듈은 자리만 있다.
-- **로그인은 없다.** 담당이 만들 때까지 모든 요청을 "개발용 회원"이 보낸 것으로 본다.
+- **로그인은 만드는 중이다.** 토큰을 확인하는 필터까지 있다. 다 만들 때까지 토큰이 없는 요청은 "개발용 회원"이 보낸 것으로 본다.
 - 기준 문서는 기능명세서 v8.2, 개발 명세서 v8.3, ERD v0.16이다. 이름 PullKeeper는 아직 확정이 아니다.
 
 ## 공통 항목
@@ -26,7 +26,7 @@
 | 역할과 테스트 계정 읽기 | `targetRoleReader.activeRoles(projectId)` | `project/service/TargetRoleReader` |
 | 실행 상태 바꾸기 | `CrawlRunRecorder`만 쓴다. 지금 상태를 확인하고 바꿔서 취소한 실행이 덮이지 않는다 | `crawl/service/CrawlRunRecorder` |
 | 계정 비밀번호 암호화 | `AccountPasswordCipher`. 푼 값을 응답이나 로그에 넣지 않는다 | `common/crypto` |
-| 공개 주소, 필터 | 로그인 없이 열 주소만 더한다 | `auth/security/SecurityConfig` |
+| 공개 주소, 필터 | 로그인 없이 열 주소만 `PUBLIC_AUTH_PATHS`에 더한다 | `auth/security/SecurityConfig` |
 | API 문서 | 켜면 저절로 만들어진다. 컨트롤러에 `@Tag`, `@Operation`을 붙인다 | Swagger |
 
 ### DB와 실행 환경
@@ -54,7 +54,7 @@
 
 | 모듈 | 있는 것 | 만들 것 | 담당 |
 |---|---|---|---|
-| 로그인 `auth` | 회원 엔티티, `@CurrentUser`, 임시 회원 | AUTH-001~008, 로그인, 회원가입, 아이디와 비밀번호 찾기 화면 | 정세진(서버), 황지영(화면) |
+| 로그인 `auth` | 회원 엔티티, `@CurrentUser`, 토큰 확인 필터, 임시 회원 | AUTH-001~008, 로그인, 회원가입, 아이디와 비밀번호 찾기 화면 | 정세진(서버), 황지영(화면) |
 | 프로젝트 `project` | PROJ-001~003, 목록과 만들기 화면. 새 기능의 본보기로 넣었다 | 나머지 PROJ, 설정과 대시보드 화면 | 정세진(서버), 황지영(화면) |
 | 구조 파악 `crawl` | CRAWL-001~003, 대기열, 엔진 실행과 중단 | 구조 파악 화면 | 구본영(서버), 황지영(화면) |
 | 결과 저장 | 화면, API, 역할별 권한 저장 (`view/service/CrawlResultSaver`) | 요청과 응답(T9), 화면 진입 판정과 화면 이동(T12) | 이승혁 |
@@ -66,12 +66,12 @@
 
 ## 로그인 담당이 알아야 할 것
 
-1. 토큰을 확인하는 필터를 만들어 `SecurityConfig`의 `DevUserFilter` 자리에 넣는다. 인증의 이름 칸에 `users.public_id`를 넣으면 `@CurrentUser`를 쓰는 다른 코드는 고칠 것이 없다.
-2. 회원가입, 로그인처럼 로그인 없이 여는 주소를 `SecurityConfig`에 더한다.
+1. 토큰을 확인하는 필터는 `JwtAuthFilter`로 넣었다. 인증의 이름 칸에 `users.public_id`를 넣으므로 `@CurrentUser`를 쓰는 다른 코드는 고칠 것이 없다.
+2. 회원가입, 로그인처럼 로그인 없이 여는 주소는 `SecurityConfig`의 `PUBLIC_AUTH_PATHS`에 더했다.
 3. 화면은 PullKeeper_FE의 `api/client.ts`에 토큰을 붙이고 `AppLayout.tsx`에 로그인 확인을 넣는다. 자리는 주석으로 표시했다.
-4. 끝나면 `DevUserFilter`, `.env.example`의 `DEV_USER`, `application.yaml`의 `dev-user`를 지운다. 개발용 회원으로 만든 데이터는 `docker compose down -v`로 지운다.
+4. 로그인 화면까지 끝나면 `DevUserFilter`, `.env.example`의 `DEV_USER`, `application.yaml`의 `dev-user`를 지운다. 개발용 회원으로 만든 데이터는 `docker compose down -v`로 지운다.
 
-JWT 라이브러리와 비밀번호 암호화 설정은 넣어 두지 않았다.
+토큰을 만들고 확인하는 `JwtProvider`, `JwtAuthFilter`와 비밀번호 해시 설정(`PasswordEncoder`)은 넣어 두었다. 토큰 서명 키 `JWT_SECRET`은 `DEV_USER`를 켠 서버에서는 비워 두어도 된다.
 
 **`DEV_USER`를 켠 서버를 다른 사람이 접속할 수 있는 곳에 올리지 않는다.** 누구나 회원으로 들어온다. 기본은 꺼져 있고, `.env.example`로 만든 로컬 설정에서만 켜진다. 서버도 내 컴퓨터에서만 열리게 해 두었다.
 
@@ -134,7 +134,7 @@ cd backend
 ```
 backend/app/src/main/java/com/pullkeeper/
   common/      공통 응답, 예외 처리, 암호화, 설정
-  auth/        1장 로그인 (회원 엔티티와 로그인한 회원 확인만. 로그인은 담당이 만든다)
+  auth/        1장 로그인 (회원 엔티티, 토큰 확인, 로그인한 회원 확인. 로그인 API는 담당이 만든다)
   project/     2장 프로젝트 (PROJ-001~003 완성. 새 기능의 본보기)
   crawl/       2.4장 구조 파악 실행 (CRAWL-001~003 완성. 화면은 없음. 결과 저장은 view에 있음)
   view/        4장 화면과 API 보기 (엔티티와 오류 코드)
@@ -161,7 +161,7 @@ backend/crawler/                               구조 파악 엔진 (따로 실�
 
 1. `dto`에 요청과 응답을 명세서와 같은 이름으로 만든다. 입력 확인은 `@NotBlank` 같은 표시로 한다.
 2. `repository`, `service`, `controller`를 만든다. 나는 `@CurrentUser User me`로 받는다.
-3. 로그인하지 않아도 되는 주소일 때만 `SecurityConfig`를 고친다. 기본은 모두 로그인이 필요하다. 지금은 `.env`의 `DEV_USER=true` 때문에 개발용 회원으로 통과한다.
+3. 로그인하지 않아도 되는 주소일 때만 `SecurityConfig`를 고친다. 기본은 모두 로그인이 필요하다. 지금은 `.env`의 `DEV_USER=true` 때문에 토큰이 없으면 개발용 회원으로 통과하고, 잘못된 토큰을 보내면 401이다.
 4. `PullKeeperFlowTest`처럼 실제 DB로 테스트를 쓴다.
 5. 화면은 PullKeeper_FE의 `features/모듈`에 `xxxApi.ts`(타입과 훅)와 화면 파일을 만들고 `main.tsx`에 주소를 넣는다.
 
@@ -245,7 +245,7 @@ java -cp crawler/target/crawler.jar com.microsoft.playwright.CLI install chromiu
 | 글자 비교 | DB가 대소문자를 구분한다 (`utf8mb4_0900_as_cs`) |
 | 대상 계정 비밀번호 | 최대 120자 |
 | 포트 | MySQL 3307, Redis 16379, 서버 8090, 화면 5174 |
-| 로그인 전 임시 회원 | `DEV_USER=true`면 모든 요청을 개발용 회원이 보낸 것으로 본다. 기본은 꺼짐. 서버는 내 컴퓨터에서만 열린다 |
+| 로그인 전 임시 회원 | `DEV_USER=true`면 토큰이 없는 요청을 개발용 회원이 보낸 것으로 본다. 기본은 꺼짐. 서버는 내 컴퓨터에서만 열린다 |
 | 브랜치 | `main`에서 `feat/2.4.1-start-crawl`처럼 나누고 하루나 이틀 안에 합친다 |
 | PR | 제목은 `[2.4.1] 구조 파악 시작`. 한 명이 확인하고 파트장이 합친다 |
 | 화면 색 | 와이어프레임을 보고 어림한 값. PullKeeper_FE의 `index.css`에서 한 번에 바꾼다 |
