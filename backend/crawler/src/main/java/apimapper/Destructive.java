@@ -165,11 +165,16 @@ final class Destructive extends Crawl {
             done.add(k);
             if (known(d)) continue;
             if (d.kind.equals("select")) { if (pressSelect(d)) n++; continue; }
+            int before = state.held;
             for (int skip = 0; skip < (consume ? 1 : 4); skip++) { // 삭제 요청이 안 나갔거나 원래 있던 데이터라 막혔으면 같은 종류의 다음 항목
                 int held0 = state.held, writes0 = state.writes.size();
                 if (!press(d.url, d.page, classOf(d.sig), d.prelude, d.ctx, d.inHeader, skip)) break;
                 n++;
                 if (known(d) || childFirst == null && (state.held == held0 || state.writes.size() > writes0)) break;
+            }
+            if (!consume && !known(d) && state.held > before) for (String u : cfg.owned.others(d.url, 3)) { // 이 화면의 것은 원래 있던 데이터라 막혔다. 도구가 만든 같은 종류의 화면에서 한 번 더
+                if (press(u, d.page, classOf(d.sig), d.prelude, d.ctx, d.inHeader, 0)) n++;
+                if (known(d)) break;
             }
         }
         // 2차: 누른 뒤 새로 생긴 버튼 (정지 → 정지 해제 등). 새로 생기는 게 없을 때까지 최대 3바퀴

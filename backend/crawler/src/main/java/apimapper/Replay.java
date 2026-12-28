@@ -110,6 +110,7 @@ final class Replay {
                 for (int i = 0; i < Math.max(1, cfg.replay.concurrency); i++) fs.add(pool.submit(() -> { for (Candidate c; (c = q.poll()) != null; ) probe(c, quick, q, seenT, probes); }));
                 for (var f : fs) join(f);
             }
+            for (ProbeRow p : out.probes) out.probeExchanges.addAll(proven(p));
             out.probes.sort((a, b) -> lc(a.template, b.template));
             out.results.sort((a, b) -> { int c = lc(a.template, b.template); return c != 0 ? c : lc(a.method, b.method); });
             log("[replay] endpoints=" + out.results.size() + ", candidate probes=" + out.probes.size() + " (존재 추정 " + out.probes.stream().filter(p -> p.exists).count() + ")");
@@ -168,6 +169,23 @@ final class Replay {
     private static Cell cell(Endpoint ep, Cfg.Role r, String result) { Cell c = new Cell(); c.observed = ep.byRole.containsKey(r.name); c.result = result; return c; }
 
     private Res get(String url, Cfg.Role role) { return call("GET", url, headers(url, Map.of("accept", "application/json"), role.name, null, null), null); }
+    /** 탐침의 요청과 응답을 크롤 기록과 같은 모양으로 남긴다 */
+    private Res ask(ProbeRow row, String url, Cfg.Role role) {
+        Map<String, String> h = headers(url, Map.of("accept", "application/json"), role.name, null, null); Res r = call("GET", url, h, null);
+        if (r.status() == 0) return r;
+        Exchange x = new Exchange(); x.role = role.name; x.action = "probe"; x.method = "GET"; x.url = url; x.resourceType = "probe"; x.reqHeaders = new LinkedHashMap<>(h); x.ts = System.currentTimeMillis();
+        x.status = r.status(); x.resHeaders = new LinkedHashMap<>(); r.headers().forEach((k, v) -> x.resHeaders.put(k, String.join(", ", v))); x.resBody = truncate(r.body(), 20000);
+        row.calls.add(x);
+        return r;
+    }
+    /** 응답으로 있는 것이 확인된 탐침만: 성공했거나, 값이 틀렸다고 답한 것. 오류(5xx)와 거부만 받은 것은 진짜인지 알 수 없다 */
+    static List<Exchange> proven(ProbeRow row) {
+        List<Exchange> all; synchronized (row.calls) { all = new ArrayList<>(row.calls); }
+        if (!row.exists || row.roles.values().stream().noneMatch(c -> truthy(c.differs) && c.result.matches("ALLOW|CLIENT_\\d+"))) return List.of();
+        all.removeIf(x -> x.status == 404 || x.status >= 500);
+        all.sort(Comparator.comparingInt(x -> x.status < 300 ? 0 : 1));
+        return all;
+    }
     /** 기준선: 같은 부모 아래 '일부러 없는 경로'의 응답(상태 코드, 본문 구조). 후보 응답이 이것과 다를 때만 존재로 본다 */
     private Object[] baseline(String url, Cfg.Role role) {
         U u = U.of(url);
@@ -185,7 +203,7 @@ final class Replay {
         row.url = c.url != null ? c.url : U.of(c.template.replaceAll("\\{[a-z]+\\}", "1"), cfg.target).href();
         String url = row.url;
         java.util.function.Consumer<Cfg.Role> one = role -> {
-            Res r = get(url, role); Object[] b = baseline(url, role);
+            Res r = ask(row, url, role); Object[] b = baseline(url, role);
             Cell x = new Cell(); x.result = classify(r, spaIndex); x.status = r.status(); x.baseline = (Integer) b[0];
             x.differs = r.status() != (Integer) b[0] || r.status() < 300 && !Objects.equals(shape(r.body()), b[1]);
             row.roles.put(role.name, x);
@@ -196,11 +214,11 @@ final class Replay {
         java.util.function.BooleanSupplier hit = () -> row.roles.values().stream().anyMatch(r -> truthy(r.differs) && !ABSENT.contains(r.result));
         for (String alt : c.altUrls) {
             if (hit.getAsBoolean()) break;
-            Res r = get(alt, top);
+            Res r = ask(row, alt, top);
             if (r.status() == (Integer) baseline(alt, top)[0] || ABSENT.contains(classify(r, spaIndex))) continue;
             row.url = alt;
             for (var role : roles) {
-                Res r2 = get(alt, role); int b2 = (Integer) baseline(alt, role)[0];
+                Res r2 = role == top ? r : ask(row, alt, role); int b2 = (Integer) baseline(alt, role)[0];
                 Cell x = new Cell(); x.result = classify(r2, spaIndex); x.status = r2.status(); x.baseline = b2; x.differs = r2.status() != b2; row.roles.put(role.name, x);
             }
         }
@@ -208,7 +226,7 @@ final class Replay {
             if (hit.getAsBoolean()) break;
             String ru = c.roleUrls.get(role.name);
             if (ru == null || ru.equals(row.url)) continue;
-            Res r2 = get(ru, role); int b2 = (Integer) baseline(ru, role)[0]; String res2 = classify(r2, spaIndex);
+            Res r2 = ask(row, ru, role); int b2 = (Integer) baseline(ru, role)[0]; String res2 = classify(r2, spaIndex);
             if (r2.status() == b2 || ABSENT.contains(res2)) continue;
             Cell x = new Cell(); x.result = res2; x.status = r2.status(); x.baseline = b2; x.differs = true; x.url = ru; row.roles.put(role.name, x);
         }

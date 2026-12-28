@@ -139,11 +139,31 @@ final class Guard {
         }
     }
 
-    /** 도구가 만든 데이터의 목록. 만드는 요청(POST)의 응답에 나온 번호만 넣고, 먼저 조회에 보였던 번호는 넣지 않는다 */
+    /**
+     * 도구가 만든 데이터의 목록. 만드는 요청(POST)의 응답에 나온 번호와, 조회에서 도구가 넣은 제목이 보인 것만 넣는다.
+     * 번호가 같아도 종류나 자리(문서 댓글과 게시판 댓글)가 다르면 다른 것으로 보고, 만들기 전에 이미 보였던 것은 넣지 않는다.
+     * 계정마다 스레드가 달라 응답을 읽는 순서가 바뀔 수 있으므로 앞뒤는 브라우저가 적은 시각으로 가린다
+     */
     static final class Owned {
-        private static final Pattern VERB = rx("^(create|new|add|register|save|write|insert|upload|update|edit|delete|remove|destroy|purge|erase)\\z");
+        private static final Pattern VERB = rx("^(create|new|add|register|save|write|insert|upload|update|edit|delete|remove|destroy|purge|erase|bulk|batch|import)\\z");
+        private static final Pattern MANY = rx("^(bulk|batch|import)\\z");
         private static final Pattern NOT_CREATE = rx("^(search|query|filter|list|find|log-?in|sign-?in|logout|refresh|check|verify|validate|preview|export|graphql)\\z");
-        private final Set<String> made = new HashSet<>(), before = new HashSet<>();
+        private static final Pattern WRAP = rx("^(data|results?|contents?|items?|list|rows|records|page|payload|response|body|embedded|_embedded)\\z");
+        /** 사람 계정은 이름에 도구가 넣은 글자가 있어도 도구가 만든 것이 아닐 수 있다 (내 이름 바꾸기) */
+        private static final Pattern PERSON = rx("(user|member|account|profile|employee|customer|person|people|admin|me)\\z");
+        private static final Pattern TITLE = rx("^(name|title|subject|label|body|text|content|message)\\z");
+
+        /** 본 자리 하나. segs: 주소에서 번호를 뺀 낱말들, parent: 바로 위 대상(document|1). segs 가 null 이면 자리를 모른다 */
+        private record Spot(String kind, Set<String> segs, String parent, long at) {
+            boolean near(Spot o) {
+                if (segs == null || o.segs == null) return true;
+                if (parent != null && o.parent != null && kindOf(parent).equals(kindOf(o.parent)) && !parent.equals(o.parent)) return false;
+                return segs.containsAll(o.segs) || o.segs.containsAll(segs);
+            }
+            boolean like(Spot o) { return kind.endsWith(o.kind) || o.kind.endsWith(kind); }
+            private static String kindOf(String p) { return p.substring(0, p.indexOf('|')); }
+        }
+        private final Map<String, List<Spot>> made = new HashMap<>(), seen = new HashMap<>(), touched = new HashMap<>();
 
         private static boolean idLike(String s) { return !templSegment(s).equals(s); }
         private static String norm(String s) { return s.toLowerCase(Locale.ROOT).replaceFirst("ies\\z", "y").replaceFirst("s\\z", "").replaceAll("[^a-z0-9가-힣]", ""); }
@@ -153,58 +173,119 @@ final class Guard {
             return l;
         }
         /** 주소가 가리키는 대상 {종류, 번호}. /posts/5/comments/9 → comment, 9. 번호가 없으면 null */
-        static String[] target(String url) {
-            List<String> s = segs(url);
-            for (int i = s.size() - 1; i > 0; i--) if (idLike(s.get(i))) {
-                int c = i - 1; while (c > 0 && VERB.matcher(s.get(c)).find()) c--;
-                return new String[]{norm(s.get(c)), s.get(i)};
+        static String[] target(String url) { var l = chain(url); return l.isEmpty() ? null : new String[]{l.get(l.size() - 1).getValue().kind, l.get(l.size() - 1).getKey()}; }
+        /** 주소에 있는 대상을 위에서부터: /posts/5/comments/9 → (5, post), (9, comment) */
+        private static List<Map.Entry<String, Spot>> chain(String url) {
+            List<Map.Entry<String, Spot>> out = new ArrayList<>(); List<String> s = segs(url);
+            Set<String> words = new HashSet<>(); String parent = null;
+            for (int i = 0; i < s.size(); i++) {
+                if (i == 0 || !idLike(s.get(i))) { if (!VERB.matcher(s.get(i)).find()) words.add(norm(s.get(i))); continue; }
+                int c = i - 1; while (c > 0 && (VERB.matcher(s.get(c)).find() || idLike(s.get(c)))) c--;
+                String kind = norm(s.get(c));
+                out.add(Map.entry(s.get(i), new Spot(kind, Set.copyOf(words), parent, 0)));
+                parent = kind + "|" + s.get(i);
             }
-            return null;
+            return out;
         }
-        private static String key(String kind, String id) { return kind + "|" + id; }
-        synchronized boolean has(String url) { String[] t = target(url); return t != null && made.contains(key(t[0], t[1])); }
+        private static void put(Map<String, List<Spot>> m, String id, Spot s) {
+            List<Spot> l = m.computeIfAbsent(id, k -> new ArrayList<>());
+            for (int i = 0; i < l.size(); i++) { Spot o = l.get(i); if (o.kind.equals(s.kind) && Objects.equals(o.segs, s.segs) && Objects.equals(o.parent, s.parent)) { if (s.at < o.at) l.set(i, s); return; } }
+            l.add(s);
+        }
+        private boolean mine(String id, Spot at) {
+            for (Spot m : made.getOrDefault(id, List.of())) {
+                if (!m.kind.equals(at.kind) || !m.near(at)) continue;
+                if (seen.getOrDefault(id, List.of()).stream().anyMatch(s -> s.at < m.at && s.like(m) && s.near(m))) continue;
+                if (touched.getOrDefault(id, List.of()).stream().anyMatch(s -> s.at < m.at && s.like(m))) continue;
+                return true;
+            }
+            return false;
+        }
+        /** 도구가 만든 것이거나, 도구가 만든 것의 아래에 있는 것 (만든 문서의 버전, 만든 조직의 구성원) */
+        synchronized boolean has(String url) { return chain(url).stream().anyMatch(e -> mine(e.getKey(), e.getValue())); }
+        /** 주소의 마지막 번호를 도구가 만든 같은 종류의 번호로 바꾼 주소들 */
+        synchronized List<String> others(String url, int max) {
+            var l = chain(url); if (l.isEmpty()) return List.of();
+            var last = l.get(l.size() - 1);
+            return made.keySet().stream().filter(id -> !id.equals(last.getKey()) && mine(id, last.getValue())).sorted(Comparator.comparing((String id) -> id.length()).thenComparing(Comparator.naturalOrder()).reversed()).limit(max)
+                    .map(id -> { int i = url.lastIndexOf("/" + last.getKey()); return i < 0 ? url : url.substring(0, i + 1) + id + url.substring(i + 1 + last.getKey().length()); }).filter(u -> !u.equals(url)).toList();
+        }
 
-        synchronized void learn(String method, String url, int status, String body, String location) {
+        /** start, end: 요청이 나간 시각과 응답이 끝난 시각 */
+        synchronized void learn(String method, String url, int status, String body, String location, long start, long end) {
             if (status < 200 || status >= 400) return;
-            List<String> s = segs(url); int e = s.size();
-            while (e > 0 && VERB.matcher(s.get(e - 1)).find()) e--;
-            if (method.equals("DELETE")) { String[] t = target(url); if (t != null) made.remove(key(t[0], t[1])); return; }
-            if (e == 0) return;
-            String last = s.get(e - 1);
-            if (method.equals("GET")) {
-                if (idLike(last)) { String[] t = target(url); if (t != null && !made.contains(key(t[0], t[1]))) before.add(key(t[0], t[1])); }
-                else { JsonNode j = parse(body); if (j != null) seen(j, norm(last), 0); }
+            var chain = chain(url);
+            if (method.equals("DELETE")) {
+                if (!chain.isEmpty()) { var t = chain.get(chain.size() - 1); made.getOrDefault(t.getKey(), new ArrayList<>()).removeIf(m -> m.kind.equals(t.getValue().kind) && m.near(t.getValue())); }
                 return;
             }
-            if (!method.equals("POST") || idLike(last) || NOT_CREATE.matcher(last).find()) return;
-            String kind = norm(last);
-            JsonNode j = parse(body);
-            if (j != null) for (String w : List.of("", "data", "result", "item", kind)) {
-                JsonNode n = w.isEmpty() ? j : j.path(w);
-                for (JsonNode o : List.of(n, n.path(kind))) { // 부모를 돌려준 응답({id, comments: [...]})의 번호는 만든 것의 번호가 아니다
-                    String id = holds(o, kind) ? null : ownId(o, kind); if (id != null && !s.contains(id)) add(kind, id);
-                }
+            List<String> s = segs(url); int e = s.size(); boolean many = false;
+            while (e > 0 && VERB.matcher(s.get(e - 1)).find()) many |= MANY.matcher(s.get(--e)).find();
+            if (method.equals("GET")) {
+                if (e == 0) return;
+                boolean one = idLike(s.get(e - 1)) && !chain.isEmpty();
+                Spot at = one ? chain.get(chain.size() - 1).getValue() : spot(s, e, chain);
+                JsonNode j = parse(body);
+                if (j != null) sight(j, at.kind, at.segs, at.parent, end, 0);
+                if (one && (j == null || !made.containsKey(chain.get(chain.size() - 1).getKey()))) put(seen, chain.get(chain.size() - 1).getKey(), new Spot(at.kind, at.segs, at.parent, end));
+                return;
             }
-            if (location != null && status != 200) or(() -> { String[] t = target(U.of(location, url).href()); if (t != null) add(t[0], t[1]); return null; }, null);
+            for (var t : chain) put(touched, t.getKey(), new Spot(t.getValue().kind, t.getValue().segs, t.getValue().parent, start)); // 고치거나 아래에 무언가를 더한 것은 그 전부터 있던 것이다
+            if (e == 0 || !method.equals("POST") || idLike(s.get(e - 1)) || NOT_CREATE.matcher(s.get(e - 1)).find()) return;
+            Spot c = spot(s, e, chain); Spot at = new Spot(c.kind, c.segs, c.parent, start);
+            JsonNode j = parse(body);
+            if (j != null) for (String w : List.of("", "data", "result", "item", c.kind)) {
+                JsonNode n = w.isEmpty() ? j : j.path(w);
+                for (JsonNode o : List.of(n, n.path(c.kind))) // 부모를 돌려준 응답({id, comments: [...]})의 번호는 만든 것의 번호가 아니다
+                    if (o.isObject() && !holds(o, c.kind)) for (String id : ids(o, c.kind)) if (!s.contains(id)) put(made, id, at);
+                if (many) for (JsonNode l : n.isArray() ? List.of(n) : lists(n)) for (JsonNode o : l) if (o.isObject()) for (String id : ids(o, c.kind)) put(made, id, at); // 한꺼번에 만들기
+            }
+            if (location != null && status != 200) or(() -> { var l = chain(U.of(location, url).href()); if (!l.isEmpty()) { var t = l.get(l.size() - 1); put(made, t.getKey(), new Spot(t.getValue().kind, t.getValue().segs, t.getValue().parent, start)); } return null; }, null);
         }
-        private void add(String kind, String id) { if (!before.contains(key(kind, id))) made.add(key(kind, id)); }
+        /** 번호로 끝나지 않는 주소(목록, 만들기)의 자리 */
+        private static Spot spot(List<String> s, int e, List<Map.Entry<String, Spot>> chain) {
+            Set<String> words = new HashSet<>();
+            for (int i = 0; i < e; i++) if (i == 0 || !idLike(s.get(i))) { if (!VERB.matcher(s.get(i)).find()) words.add(norm(s.get(i))); }
+            return new Spot(norm(s.get(e - 1)), Set.copyOf(words), chain.isEmpty() ? null : chain.get(chain.size() - 1).getValue().kind + "|" + chain.get(chain.size() - 1).getKey(), 0);
+        }
+        private static List<JsonNode> lists(JsonNode n) { List<JsonNode> l = new ArrayList<>(); if (n.isObject()) n.forEach(c -> { if (c.isArray()) l.add(c); }); return l; }
         private static boolean holds(JsonNode o, String kind) {
             for (var it = o.fields(); it.hasNext(); ) { var f = it.next(); if (f.getValue().isContainerNode() && norm(f.getKey()).equals(kind)) return true; }
             return false;
         }
-        private static String ownId(JsonNode o, String kind) {
-            if (!o.isObject()) return null;
-            for (var it = o.fields(); it.hasNext(); ) {
-                var f = it.next(); String k = f.getKey().toLowerCase(Locale.ROOT).replace("_", "");
-                if (f.getValue().isValueNode() && !f.getValue().isNull() && (k.matches("id|uuid|no|seq") || k.equals(kind + "id") || k.equals(kind + "no"))) return f.getValue().asText();
-            }
-            return null;
+        /** 자기 번호로 보이는 칸의 값: id, uuid, commentId. 종류가 orgunit 이면 unitId 도 */
+        private static boolean own(String key, String kind) {
+            String k = key.toLowerCase(Locale.ROOT).replace("_", "");
+            if (k.matches("id|uuid|no|seq")) return true;
+            String p = k.replaceFirst("(uuid|id|no)\\z", "");
+            return !p.equals(k) && (p.equals(kind) || p.length() >= 3 && kind.endsWith(p));
         }
-        private void seen(JsonNode n, String kind, int depth) {
-            if (depth > 4 || !n.isContainerNode()) return;
-            String id = ownId(n, kind);
-            if (id != null && !made.contains(key(kind, id))) before.add(key(kind, id));
-            n.forEach(c -> seen(c, kind, depth + 1));
+        private static List<String> ids(JsonNode o, String kind) {
+            List<String> l = new ArrayList<>();
+            for (var it = o.fields(); it.hasNext(); ) { var f = it.next(); if (value(f.getValue()) && own(f.getKey(), kind)) l.add(f.getValue().asText()); }
+            return l;
+        }
+        private static boolean value(JsonNode v) { return v.isValueNode() && !v.isNull() && !v.isBoolean() && !v.asText().isEmpty(); }
+        /** 조회 응답에 보인 것을 적는다. 도구가 넣은 제목이 보이면 만든 것으로, 아니면 원래 있던 것으로 */
+        private void sight(JsonNode n, String kind, Set<String> segs, String parent, long at, int depth) {
+            if (depth > 6 || !n.isContainerNode()) return;
+            if (n.isArray()) { n.forEach(c -> sight(c, kind, segs, parent, at, depth + 1)); return; }
+            List<String> ids = ids(n, kind); boolean marked = false, person = PERSON.matcher(kind).find();
+            for (var it = n.fields(); it.hasNext(); ) {
+                var f = it.next(); String k = f.getKey(); JsonNode v = f.getValue();
+                if (!value(v)) continue;
+                if (k.matches("(?i)email|user_?name|login_?id")) person = true;
+                if (v.isTextual() && TITLE.matcher(k).find() && v.asText().startsWith("apimapper")) marked = true;
+                if (!own(k, kind) && k.matches("(?i).{3,}(id|uuid)")) put(seen, v.asText(), new Spot(norm(k.replaceFirst("(?i)_?(uuid|id)\\z", "")), null, null, at)); // 다른 것의 번호가 보였으면 그것도 이때 이미 있었다
+            }
+            for (String id : ids) put(marked && !person ? made : seen, id, new Spot(kind, segs, parent, at));
+            String up = ids.isEmpty() ? parent : kind + "|" + ids.get(0);
+            for (var it = n.fields(); it.hasNext(); ) {
+                var f = it.next(); if (!f.getValue().isContainerNode()) continue;
+                if (WRAP.matcher(f.getKey()).find()) { sight(f.getValue(), kind, segs, parent, at, depth + 1); continue; }
+                String k = norm(f.getKey()); Set<String> more = new HashSet<>(segs); more.add(k);
+                sight(f.getValue(), k, more, up, at, depth + 1);
+            }
         }
     }
 }
