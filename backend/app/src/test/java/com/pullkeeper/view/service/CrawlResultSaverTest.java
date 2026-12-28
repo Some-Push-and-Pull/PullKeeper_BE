@@ -130,6 +130,20 @@ class CrawlResultSaverTest {
 	}
 
 	@Test
+	@DisplayName("엔진이 주소를 짐작해 찾은 API는 출처를 탐침으로 적고, 화면에서 부른 역할로 치지 않는다")
+	void separatesProbedApi() throws Exception {
+		inventory = inventory.replaceFirst("\\[", """
+				[{"key":"GET /api/health","method":"GET","origin":"http://sample.test:8080","template":"/api/health","probed":true,
+				  "byRole":{"role1#11":{"count":1,"statuses":{"200":1}}}},""");
+		save();
+		Long id = endpoint("GET", "/api/health").getId();
+		assertThat(all(EndpointSource.class)).filteredOn(s -> s.getEndpointId().equals(id))
+				.extracting(EndpointSource::getSource).containsExactly(CollectSource.PROBE);
+		assertThat(access("GET", "/api/health", ADMIN)).isEqualTo("ALLOWED null NONE");
+		assertThat(access("GET", "/api/health", ANONYMOUS)).isEqualTo("ALLOWED null NONE");
+	}
+
+	@Test
 	@DisplayName("경로와 쿼리의 형식과 예시 값, 정렬 키와 폴더를 채운다")
 	void fillsParams() throws Exception {
 		save();
