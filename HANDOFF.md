@@ -6,7 +6,7 @@
 
 - 공통 코드, DB, 프로젝트 예시, 크롤러 실행까지 돌아간다. 나머지 모듈은 자리만 있다.
 - **로그인은 없다.** 담당이 만들 때까지 모든 요청을 "개발용 회원"이 보낸 것으로 본다.
-- 기준 문서는 개발 명세서 v0.6과 ERD v0.8이다. 이름 PullKeeper는 아직 확정이 아니다.
+- 기준 문서는 기능명세서 v8.2, 개발 명세서 v8.3, ERD v0.16이다. 이름 PullKeeper는 아직 확정이 아니다.
 
 ## 공통 항목
 
@@ -24,6 +24,7 @@
 | 로그인한 회원 | 컨트롤러에서 `@CurrentUser User me`로 받는다 | `auth/security/CurrentUser` |
 | 내 프로젝트인지 확인 | `projectAccess.requireOwned(projectId, me.getId())`. 남의 것이면 404 | `project/service/ProjectAccess` |
 | 역할과 테스트 계정 읽기 | `targetRoleReader.activeRoles(projectId)` | `project/service/TargetRoleReader` |
+| 실행 상태 바꾸기 | `CrawlRunRecorder`만 쓴다. 지금 상태를 확인하고 바꿔서 취소한 실행이 덮이지 않는다 | `crawl/service/CrawlRunRecorder` |
 | 계정 비밀번호 암호화 | `AccountPasswordCipher`. 푼 값을 응답이나 로그에 넣지 않는다 | `common/crypto` |
 | 공개 주소, 필터 | 로그인 없이 열 주소만 더한다 | `auth/security/SecurityConfig` |
 | API 문서 | 켜면 저절로 만들어진다. 컨트롤러에 `@Tag`, `@Operation`을 붙인다 | Swagger |
@@ -32,11 +33,11 @@
 
 | 항목 | 내용 | 위치 |
 |---|---|---|
-| 테이블 | ERD v0.8의 23개. 바꿀 때는 새 파일 `V2__설명.sql`을 만든다 | `backend/app/src/main/resources/db/migration` |
+| 테이블 | ERD v0.16의 23개. V1은 ERD v0.8이고 V2가 v0.16에 맞춘다. 바꿀 때는 새 파일 `V3__설명.sql`을 만든다 | `backend/app/src/main/resources/db/migration` |
 | 엔티티 | 23개. 주인 모듈에 있고 다른 테이블은 번호(Long)로만 가리킨다 | 모듈마다 `entity` |
 | 비밀값 | `node scripts/init-env.mjs`가 만든다. `.env`는 올리지 않는다 | `.env.example`, `scripts` |
 | MySQL, Redis | Docker로 켠다. Redis는 로그인에 쓸 자리이고 지금 쓰는 코드는 없다 | `docker-compose.yml` |
-| 테스트 | 임시 MySQL로 도는 테스트 5개 | `PullKeeperFlowTest` |
+| 테스트 | 임시 MySQL로 도는 테스트 6개 | `PullKeeperFlowTest` |
 
 ### 화면 (PullKeeper_FE 레포의 `src`)
 
@@ -53,12 +54,12 @@
 
 | 모듈 | 있는 것 | 만들 것 | 담당 |
 |---|---|---|---|
-| 로그인 `auth` | 회원 엔티티, `@CurrentUser`, 임시 회원 | AUTH-001~005, 로그인과 회원가입 화면 | 정세진(서버), 황지영(화면) |
+| 로그인 `auth` | 회원 엔티티, `@CurrentUser`, 임시 회원 | AUTH-001~008, 로그인, 회원가입, 아이디와 비밀번호 찾기 화면 | 정세진(서버), 황지영(화면) |
 | 프로젝트 `project` | PROJ-001~003, 목록과 만들기 화면. 새 기능의 본보기로 넣었다 | 나머지 PROJ, 설정과 대시보드 화면 | 정세진(서버), 황지영(화면) |
 | 구조 파악 `crawl` | CRAWL-001~003, 대기열, 엔진 실행과 중단 | 구조 파악 화면 | 구본영(서버), 황지영(화면) |
 | 결과 저장 | 불리는 자리만 있다 (`view/service/CrawlResultSaver`) | 결과 파일을 DB에 저장 | 이승혁 |
 | API 시각화 `view` | 엔티티 12개, 오류 코드 | VIEW API, 화면 지도, API 목록 | 이승혁(서버), 박한나(지도), 정현준(API 목록) |
-| 수동 진단 `diagnosis` | 엔티티 2개, 빈 컨트롤러와 서비스 | DIAG-001~008 | 정세진(서버), 화면은 확인 필요 |
+| 수동 진단 `diagnosis` | 엔티티 2개, 빈 컨트롤러와 서비스 | DIAG-001~013 | 정세진(서버), 화면은 확인 필요 |
 | 자동 진단 `diagnosis` | 빈 컨트롤러와 서비스 | 기획과 테이블부터 | 미정 |
 | 증적 관리 `evidence` | 빈 컨트롤러와 서비스 | 기획과 테이블부터 | 미정 |
 | 보고서 `report` | 빈 컨트롤러와 서비스 | 기획과 테이블부터 | 미정 |
@@ -79,12 +80,12 @@ JWT 라이브러리와 비밀번호 암호화 설정은 넣어 두지 않았다.
 1. **안전 모드도 대상 웹의 데이터를 바꿀 수 있다.** DELETE는 막지만 버튼과 폼에서 나가는 POST와 PUT은 막지 못한다. 엔진에 새로 만들어야 한다 (3.4.5). 그 전에는 데이터가 바뀌어도 되는 실습용 웹만 `RUNNABLE_HOSTS`에 넣는다.
 2. **PushMe가 아닌 웹에서 엔진이 멈출 수 있다.** 서버가 끄고 실패로 표시하지만 원인은 고치지 않았다. 자세한 내용은 아래 "구조 파악 엔진"에 있다.
 3. **실행이 끝나는 순간 DB가 끊기면 "진행 중"으로 남는다.** 서버를 다시 켜면 실패로 정리된다. 그때까지 그 프로젝트는 새로 실행할 수 없다.
-4. **결과 저장이 비어 있어** 완료로 끝나도 API 시각화 탭이 열리지 않는다.
+4. **결과 저장이 비어 있어** 완료로 끝나면 API 시각화 탭은 열리지만 보여 줄 화면과 API가 없다.
 5. **화면에는 자동 테스트가 없다.**
 
 ## 확인한 것과 못 한 것
 
-- 확인: 백엔드 테스트 5개, 화면 빌드, 새로 받은 상태에서 켜서 프로젝트 만들기, 작은 확인용 웹에 진짜 엔진 실행.
+- 확인: 백엔드 테스트 6개, 화면 빌드, 새로 받은 상태에서 켜서 프로젝트 만들기, 작은 확인용 웹에 진짜 엔진 실행.
 - 못 함: 서버에 연결한 상태로 PushMe와 Juice Shop 실행. 맥과 리눅스에서 켜기.
 
 ## 정해야 할 것
@@ -152,7 +153,7 @@ backend/crawler/                               구조 파악 엔진 (따로 실�
 2. **엔티티는 주인 모듈에만 둔다.** 다른 모듈의 데이터는 그 모듈의 서비스로 받는다. 다른 테이블은 객체가 아니라 `Long projectId`처럼 번호로 가리킨다.
 3. **프로젝트 데이터를 쓰는 기능은 `ProjectAccess.requireOwned`부터 부른다.** 남의 프로젝트는 없는 것과 똑같이 404다.
 4. **오류는 `throw new BusinessException(...)` 하나로 낸다.** 코드와 문구는 자기 모듈의 `XxxErrorCode`에 추가한다. 응답 모양은 `GlobalExceptionHandler`가 맞춘다.
-5. **이미 합쳐진 SQL 파일은 고치지 않는다.** 테이블을 바꿀 때는 `V2__설명.sql`처럼 새 파일을 만들고 엔티티도 함께 고친다. 둘이 다르면 서버가 켜지지 않는다. 번호가 겹치지 않게 만들기 전에 팀에 알린다.
+5. **이미 합쳐진 SQL 파일은 고치지 않는다.** 테이블을 바꿀 때는 `V3__설명.sql`처럼 새 파일을 만들고 엔티티도 함께 고친다. 둘이 다르면 서버가 켜지지 않는다. 번호가 겹치지 않게 만들기 전에 팀에 알린다.
 
 #### 새 기능 만드는 순서
 
@@ -192,7 +193,7 @@ java -cp crawler/target/crawler.jar com.microsoft.playwright.CLI install chromiu
 
 **남은 일**
 
-1. 결과 저장: `view/service/CrawlResultSaver`가 비어 있다. 채우기 전에는 완료로 끝나도 DB에 화면과 API가 없고 API 시각화 탭도 열리지 않는다.
+1. 결과 저장: `view/service/CrawlResultSaver`가 비어 있다. 채우기 전에는 완료로 끝나도 DB에 화면과 API가 없다. 완료 표시와 마지막 성공 실행 바꾸기는 `CrawlRunRecorder.finish`가 함께 한다.
 2. 구조 파악 화면: PullKeeper_FE의 `features/crawl/CrawlPage.tsx`.
 3. 막은 주소(`blockedHosts`)는 엔진이 아직 기록하지 않아 늘 빈 목록이다.
 

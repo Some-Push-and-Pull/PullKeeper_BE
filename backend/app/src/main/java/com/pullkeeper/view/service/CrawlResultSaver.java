@@ -10,8 +10,8 @@ public class CrawlResultSaver {
 
 	/**
 	 * 엔진이 정상으로 끝나면 불린다. 결과 파일은 run.getResultDir()에 있다.
-	 * 여기서 예외가 나면 모두 되돌리고 실행이 FAILED가 된다. 상태는 부른 쪽에서 DONE으로 바꾼다.
-	 * 저장이 끝나면 프로젝트의 currentCrawlRunId를 이 실행으로 바꿔야 API 시각화 탭이 열린다.
+	 * 여기서 예외가 나면 모두 되돌리고 실행이 FAILED가 된다.
+	 * 저장이 끝나면 부른 쪽이 상태를 DONE으로, 프로젝트의 currentCrawlRunId를 이 실행으로 함께 바꾼다.
 	 */
 	@Transactional
 	public void save(CrawlRun run) {

@@ -50,7 +50,7 @@ public class AccessExpectation {
 	@Column(length = 500, nullable = false)
 	private String pathTemplate;
 
-	/** 맞는 결과 */
+	/** 고른 답 */
 	@Enumerated(EnumType.STRING)
 	@Column(nullable = false)
 	private ExpectedAccess expected;

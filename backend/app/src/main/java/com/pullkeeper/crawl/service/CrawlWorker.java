@@ -3,7 +3,6 @@ package com.pullkeeper.crawl.service;
 import com.pullkeeper.crawl.entity.CrawlRun;
 import com.pullkeeper.crawl.entity.CrawlRunStatus;
 import com.pullkeeper.crawl.repository.CrawlRunRepository;
-import com.pullkeeper.view.service.CrawlResultSaver;
 import jakarta.annotation.PostConstruct;
 import java.nio.file.Path;
 import lombok.RequiredArgsConstructor;
@@ -22,42 +21,35 @@ public class CrawlWorker {
 
 	private final CrawlRunRepository runs;
 	private final CrawlEngine engine;
-	private final CrawlResultSaver resultSaver;
+	private final CrawlRunRecorder recorder;
 
 	/** 지난번에 서버가 꺼지면서 끝맺지 못한 실행을 정리한다 */
 	@PostConstruct
 	void failInterruptedRuns() {
 		for (CrawlRun run : runs.findByStatus(CrawlRunStatus.RUNNING)) {
 			engine.cleanUp(Path.of(run.getResultDir()));
-			run.fail("서버가 다시 시작되어 중단됨");
-			runs.save(run);
+			recorder.fail(run.getId(), "서버가 다시 시작되어 중단됨");
 		}
 	}
 
 	@Scheduled(fixedDelay = 1000)
 	void runNext() {
-		runs.findFirstByStatusOrderById(CrawlRunStatus.QUEUED).ifPresent(this::execute);
+		runs.findFirstByStatusOrderById(CrawlRunStatus.QUEUED).flatMap(queued -> recorder.start(queued.getId())).ifPresent(this::execute);
 	}
 
-	private void execute(CrawlRun queued) {
-		queued.start();
-		CrawlRun run = runs.save(queued);
+	private void execute(CrawlRun run) {
+		Long runId = run.getId();
 		try {
-			engine.run(run, progress -> {
-				run.updateProgress(progress);
-				runs.save(run);
-			});
-			resultSaver.save(run);
-			run.done();
+			engine.run(run, progress -> recorder.updateProgress(runId, progress));
+			recorder.finish(runId);
 		} catch (CrawlFailedException e) {
-			run.fail(e.getMessage());
+			recorder.fail(runId, e.getMessage());
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
-			run.fail("서버가 꺼져 중단됨");
+			recorder.fail(runId, "서버가 꺼져 중단됨");
 		} catch (Exception e) {
-			log.error("구조 파악 실행 실패 runId={}", run.getId(), e);
-			run.fail("구조 파악을 끝내지 못했습니다. 서버 로그를 확인하세요.");
+			log.error("구조 파악 실행 실패 runId={}", runId, e);
+			recorder.fail(runId, "구조 파악을 끝내지 못했습니다. 서버 로그를 확인하세요.");
 		}
-		runs.save(run);
 	}
 }

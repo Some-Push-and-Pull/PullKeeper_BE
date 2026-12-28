@@ -104,6 +104,9 @@ public class ManualRequest {
 	@Column(length = 500)
 	private String resBodyFileKey;
 
+	/** 원본 응답 시간 */
+	private Integer timeMs;
+
 	/** 판정 */
 	@Enumerated(EnumType.STRING)
 	private Verdict verdict;

@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.jar.Attributes;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
@@ -100,7 +101,8 @@ class PullKeeperFlowTest {
 	/** 새 회원을 만들고, 그 회원으로 요청을 보낼 때 쓸 public_id를 돌려준다 */
 	private String newUser() {
 		String id = UUID.randomUUID().toString();
-		return users.save(User.builder().publicId(id).email(id + "@example.com").name(id).passwordHash("x").build())
+		return users.save(User.builder().publicId(id).loginId("u" + id.substring(0, 8))
+				.email(id + "@example.com").passwordHash("x").build())
 				.getPublicId();
 	}
 
@@ -153,6 +155,11 @@ class PullKeeperFlowTest {
 				.get("data").get("projectId").asLong();
 	}
 
+	/** CRAWL-001 요청. 두 모드 모두 확인한 주소를 함께 보낸다 */
+	private static Map<String, String> confirmed(String mode, String url) {
+		return Map.of("mode", mode, "confirmedTargetUrl", url);
+	}
+
 	private MockHttpServletResponse startCrawl(String user, long projectId, Object body) throws Exception {
 		return call(HttpMethod.POST, "/projects/" + projectId + "/crawl-runs", body, user);
 	}
@@ -183,7 +190,7 @@ class PullKeeperFlowTest {
 	void crawlRunsEngine() throws Exception {
 		String me = newUser();
 		long id = newProject(me, "http://localhost:9/ok");
-		JsonNode run = crawl(me, id, Map.of("mode", "SAFE"));
+		JsonNode run = crawl(me, id, confirmed("SAFE", "http://localhost:9/ok"));
 		assertThat(run.get("status").asString()).isEqualTo("DONE");
 		assertThat(run.get("progress").get("phase").asString()).isEqualTo("crawl");
 		assertThat(run.get("progress").get("roles").toString())
@@ -198,11 +205,29 @@ class PullKeeperFlowTest {
 		assertThat(config.get("crawl").get("denyUrlPatterns").get(1).asString()).isEqualTo("http://localhost:9/admin/");
 		assertThat(config.get("crawl").get("submitForms").asBoolean()).isFalse();
 		assertThat(config.get("replay").get("allowUnsafeMethods").asBoolean()).isFalse();
-		assertThat(jdbc.queryForObject("select cast(config_snapshot_json as char) from crawl_runs where id=?", String.class,
-				run.get("crawlRunId").asLong())).doesNotContain("같은비번");
+		// 역할의 이름과 직급 순서, 계정 별칭은 남기고 비밀번호는 남기지 않는다
+		long runId = run.get("crawlRunId").asLong();
+		String snapshot = jdbc.queryForObject("select cast(config_snapshot_json as char) from crawl_runs where id=?",
+				String.class, runId);
+		assertThat(snapshot).doesNotContain("같은비번");
+		JsonNode roles = JSON.readTree(snapshot).get("roles");
+		assertThat(roles).hasSize(3);
+		assertThat(roles.get(0).get("displayName").asString()).isEqualTo("관리자");
+		assertThat(roles.get(1).get("rankLevel").asInt()).isEqualTo(2);
+		assertThat(roles.get(1).get("accounts").get(0).get("alias").asString()).isEqualTo("staff1");
 
-		assertThat(json(call(HttpMethod.GET, "/projects/" + id + "/crawl-runs", null, me)).get("data").get("runs"))
-				.hasSize(1);
+		// 완료되면 마지막 성공 실행이 바뀌고, 실행 기록에 화면 수와 API 수가 보인다
+		assertThat(json(call(HttpMethod.GET, "/projects/" + id, null, me)).get("data").get("currentCrawlRunId").asLong())
+				.isEqualTo(runId);
+		jdbc.update("insert into screens(crawl_run_id,route_template,segment_count,sort_key) values (?,'/a',1,'a'),(?,'/b',1,'b')",
+				runId, runId);
+		jdbc.update("insert into endpoints(crawl_run_id,method,host,path_template,folder_path,sort_key,is_verified,is_common) "
+				+ "values (?,'GET','h','/api/a','/api','a',true,false)", runId);
+		JsonNode runs = json(call(HttpMethod.GET, "/projects/" + id + "/crawl-runs", null, me)).get("data").get("runs");
+		assertThat(runs).hasSize(1);
+		assertThat(runs.get(0).get("requestedBy").asString()).isEqualTo("u" + me.substring(0, 8));
+		assertThat(runs.get(0).get("screenTotal").asInt()).isEqualTo(2);
+		assertThat(runs.get(0).get("endpointTotal").asInt()).isEqualTo(1);
 		assertThat(errorCode(call(HttpMethod.GET, "/crawl-runs/" + run.get("crawlRunId").asLong(), null,
 				newUser()))).isEqualTo("RUN_NOT_FOUND");
 	}
@@ -211,41 +236,61 @@ class PullKeeperFlowTest {
 	@DisplayName("엔진이 오류로 끝나거나 멈추면 FAILED가 되고, 엔진이 띄운 프로세스까지 꺼진다")
 	void crawlFailsWhenEngineDies() throws Exception {
 		String me = newUser();
-		JsonNode failed = crawl(me, newProject(me, "http://localhost:9/fail"), Map.of("mode", "SAFE"));
+		JsonNode failed = crawl(me, newProject(me, "http://localhost:9/fail"), confirmed("SAFE", "http://localhost:9/fail"));
 		assertThat(failed.get("status").asString()).isEqualTo("FAILED");
+		String failedProject = "/projects/" + failed.get("projectId").asLong();
+		assertThat(json(call(HttpMethod.GET, failedProject, null, me)).get("data").get("currentCrawlRunId").isNull()).isTrue();
+		JsonNode failedRun = json(call(HttpMethod.GET, failedProject + "/crawl-runs", null, me)).get("data").get("runs").get(0);
+		assertThat(failedRun.get("screenTotal").isNull()).isTrue();
 		assertThat(resultDir(failed).resolve("config.json")).doesNotExist();
 
-		JsonNode hung = crawl(me, newProject(me, "http://localhost:9/hang"), Map.of("mode", "SAFE"));
+		JsonNode hung = crawl(me, newProject(me, "http://localhost:9/hang"), confirmed("SAFE", "http://localhost:9/hang"));
 		assertThat(hung.get("status").asString()).isEqualTo("FAILED");
 		assertThat(hung.get("errorMessage").asString()).contains("반응이 없어");
 		assertThat(resultDir(hung).resolve("config.json")).doesNotExist();
 		long child = Long.parseLong(Files.readString(resultDir(hung).resolve("child.pid")));
-		assertThat(ProcessHandle.of(child).filter(ProcessHandle::isAlive)).isEmpty();
+		// 끄라는 신호를 보낸 뒤 실제로 사라지기까지 잠깐 걸릴 수 있다
+		ProcessHandle.of(child).ifPresent(p -> p.onExit().orTimeout(5, TimeUnit.SECONDS).join());
 	}
 
 	@Test
-	@DisplayName("허용하지 않은 웹, 확인하지 않은 전체 실행, 겹친 실행은 시작하지 않는다")
+	@DisplayName("허용하지 않은 웹, 확인하지 않은 주소, 겹친 실행은 시작하지 않는다")
 	void crawlIsGuarded() throws Exception {
 		String me = newUser();
-		assertThat(errorCode(startCrawl(me, newProject(me, "http://a.test"), Map.of("mode", "SAFE"))))
+		assertThat(errorCode(startCrawl(me, newProject(me, "http://a.test"), confirmed("SAFE", "http://a.test"))))
 				.isEqualTo("TARGET_NOT_RUNNABLE");
 		long id = newProject(me, "http://localhost:9/ok");
 		assertThat(errorCode(startCrawl(me, id, "{}"))).isEqualTo("INVALID_MODE");
-		assertThat(errorCode(startCrawl(me, id, Map.of("mode", "FULL")))).isEqualTo("TARGET_NOT_CONFIRMED");
-		assertThat(errorCode(startCrawl(me, id, Map.of("mode", "FULL", "confirmedTargetUrl", "http://localhost:8"))))
-				.isEqualTo("TARGET_NOT_CONFIRMED");
-		assertThat(errorCode(startCrawl(newUser(), id, Map.of("mode", "SAFE")))).isEqualTo("PROJECT_NOT_FOUND");
+		for (String mode : List.of("SAFE", "FULL")) {
+			assertThat(errorCode(startCrawl(me, id, Map.of("mode", mode)))).isEqualTo("TARGET_NOT_CONFIRMED");
+			assertThat(errorCode(startCrawl(me, id, confirmed(mode, "http://localhost:8")))).isEqualTo("TARGET_NOT_CONFIRMED");
+		}
+		assertThat(errorCode(startCrawl(newUser(), id, confirmed("SAFE", "http://localhost:9/ok")))).isEqualTo("PROJECT_NOT_FOUND");
 
 		// 동시에 여러 번 눌러도 하나만 들어간다
 		long busy = newProject(me, "http://localhost:9/hang");
 		List<Integer> statuses = IntStream.range(0, 6).parallel().mapToObj(i -> {
 			try {
-				return startCrawl(me, busy, Map.of("mode", "SAFE")).getStatus();
+				return startCrawl(me, busy, confirmed("SAFE", "http://localhost:9/hang")).getStatus();
 			} catch (Exception e) {
 				throw new IllegalStateException(e);
 			}
 		}).toList();
 		assertThat(statuses).containsOnlyOnce(201).contains(409).hasSize(6);
+	}
+
+	@Test
+	@DisplayName("실행 중에 취소한 실행은 엔진이 끝나도 완료로 덮이지 않는다")
+	void canceledRunStaysCanceled() throws Exception {
+		String me = newUser();
+		long id = newProject(me, "http://localhost:9/hang");
+		long runId = json(startCrawl(me, id, confirmed("SAFE", "http://localhost:9/hang"))).get("data").get("crawlRunId").asLong();
+		for (int i = 0; i < 150 && jdbc.update(
+				"update crawl_runs set status='CANCELED' where id=? and status='RUNNING'", runId) == 0; i++) {
+			Thread.sleep(200);
+		}
+		Thread.sleep(4000); // 엔진이 멈춘 것으로 보고 끝낼 때까지 기다린다 (stall-limit 2초)
+		assertThat(jdbc.queryForObject("select status from crawl_runs where id=?", String.class, runId)).isEqualTo("CANCELED");
 	}
 
 	@Test

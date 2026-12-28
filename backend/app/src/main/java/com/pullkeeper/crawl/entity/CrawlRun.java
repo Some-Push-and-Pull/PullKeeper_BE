@@ -2,6 +2,7 @@ package com.pullkeeper.crawl.entity;
 
 import com.pullkeeper.project.entity.Project;
 import com.pullkeeper.project.entity.RunMode;
+import com.pullkeeper.project.service.TargetRoleReader.RoleAccounts;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -13,6 +14,7 @@ import jakarta.persistence.Table;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import lombok.AccessLevel;
@@ -98,17 +100,33 @@ public class CrawlRun {
 	@Column(secondPrecision = 0, nullable = false, updatable = false)
 	private LocalDateTime createdAt;
 
-	/** 실행 당시의 주소와 제외 경로를 복사해 둔다. 나중에 프로젝트를 고쳐도 이 실행은 바뀌지 않는다 */
-	public static CrawlRun queued(Project project, RunMode mode, Long userId) {
+	/**
+	 * 실행 당시의 주소, 제외 경로, 역할의 이름과 직급 순서, 계정 별칭을 복사해 둔다.
+	 * 나중에 프로젝트나 역할을 고쳐도 이 실행은 바뀌지 않는다. 비밀번호와 로그인 ID는 넣지 않는다.
+	 */
+	public static CrawlRun queued(Project project, List<RoleAccounts> roles, RunMode mode, Long userId) {
 		return CrawlRun.builder()
 				.projectId(project.getId())
 				.status(CrawlRunStatus.QUEUED)
 				.runMode(mode)
 				.configSnapshotJson(Map.of("targetBaseUrl", project.getTargetBaseUrl(),
-						"excludedPaths", project.getExcludedPaths() == null ? List.of() : project.getExcludedPaths()))
+						"excludedPaths", project.getExcludedPaths() == null ? List.of() : project.getExcludedPaths(),
+						"roles", roles.stream().map(CrawlRun::roleSnapshot).toList()))
 				.resultDir("")
 				.requestedBy(userId)
 				.build();
+	}
+
+	/** 비로그인은 직급 순서가 비어 있어 Map.of를 쓰지 못한다 */
+	private static Map<String, Object> roleSnapshot(RoleAccounts r) {
+		Map<String, Object> role = new LinkedHashMap<>();
+		role.put("roleId", r.role().getId());
+		role.put("displayName", r.role().getDisplayName());
+		role.put("rankLevel", r.role().getRankLevel());
+		role.put("isAnonymous", r.role().isAnonymous());
+		role.put("accounts", r.accounts().stream()
+				.map(a -> Map.of("accountId", a.getId(), "alias", a.getAlias())).toList());
+		return role;
 	}
 
 	/** 폴더 이름에 실행 번호가 들어가 저장한 뒤에 부른다. DB를 새로 만들면 번호가 1부터 다시 시작하므로 시각도 붙인다 */

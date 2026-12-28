@@ -85,6 +85,12 @@ public class ProjectService {
 		return ProjectResponse.of(projectAccess.requireOwned(projectId, userId));
 	}
 
+	/** 실행이 완료됐을 때만 부른다. 이 값이 있어야 API 시각화 탭이 열린다 (2.4.3) */
+	@Transactional
+	public void changeCurrentRun(Long projectId, Long crawlRunId) {
+		projects.findById(projectId).orElseThrow().completeCrawl(crawlRunId);
+	}
+
 	private static void checkDuplicatedNames(List<ProjectCreateRequest.Role> roles) {
 		Set<String> roleNames = new HashSet<>(Set.of(ANONYMOUS_NAME));
 		Set<String> aliases = new HashSet<>();
