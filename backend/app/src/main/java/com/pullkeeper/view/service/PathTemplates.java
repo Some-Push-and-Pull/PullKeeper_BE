@@ -2,6 +2,8 @@ package com.pullkeeper.view.service;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 /** 경로 틀에서 화면과 API 목록에 필요한 값 계산 (4.1.2, 4.4.1). 경로 틀 자체는 엔진이 만듦 */
 final class PathTemplates {
@@ -35,32 +37,40 @@ final class PathTemplates {
 	}
 
 	/** 예: documents/~id#1. 숫자는 GET, POST, PUT, PATCH, DELETE 순서 */
-	static String endpointSortKey(String template, int prefixLength, String method) {
-		List<String> segments = segments(template);
+	static String endpointSortKey(String template, List<String> prefix, String method) {
 		int order = METHOD_ORDER.indexOf(method);
-		return sortKey(segments.subList(prefixLength, segments.size())) + "#"
-				+ (order < 0 ? METHOD_ORDER.size() + 1 : order + 1);
+		return sortKey(withoutPrefix(template, prefix)) + "#" + (order < 0 ? METHOD_ORDER.size() + 1 : order + 1);
 	}
 
 	/** 공통 앞부분 다음 조각. 예: /api/documents/{id}는 /documents */
-	static String folderPath(String template, int prefixLength) {
-		List<String> segments = segments(template);
-		return segments.size() > prefixLength ? "/" + segments.get(prefixLength) : "/";
+	static String folderPath(String template, List<String> prefix) {
+		List<String> rest = withoutPrefix(template, prefix);
+		return rest.isEmpty() ? "/" : "/" + rest.get(0);
 	}
 
-	/** 모든 API에 똑같이 있는 앞부분의 조각 수. 폴더 이름이 되도록 한 조각은 남김 */
-	static int commonPrefixLength(List<String> templates) {
+	/**
+	 * API의 90% 이상에 있는 앞부분. 예: [api]
+	 * 막은 화면 주소가 API로 하나만 섞여도 모두 한 폴더로 묶이지 않도록 전부가 아니라 비율로 판단
+	 */
+	static List<String> commonPrefix(List<String> templates) {
 		List<List<String>> all = templates.stream().map(PathTemplates::segments).toList();
-		int limit = all.stream().mapToInt(List::size).min().orElse(0) - 1;
-		int length = 0;
-		while (length < limit && hasSameSegment(all, length)) {
-			length++;
+		List<String> prefix = List.of();
+		while (true) {
+			int length = prefix.size();
+			Map<List<String>, Long> next = all.stream()
+					.filter(s -> s.size() > length + 1 && !isVariable(s.get(length)))
+					.collect(Collectors.groupingBy(s -> s.subList(0, length + 1), Collectors.counting()));
+			var most = next.entrySet().stream().max(Map.Entry.comparingByValue());
+			if (most.isEmpty() || most.get().getValue() < all.size() * 0.9) {
+				return prefix;
+			}
+			prefix = most.get().getKey();
 		}
-		return length;
 	}
 
-	private static boolean hasSameSegment(List<List<String>> all, int index) {
-		String first = all.get(0).get(index);
-		return !isVariable(first) && all.stream().allMatch(s -> s.get(index).equals(first));
+	private static List<String> withoutPrefix(String template, List<String> prefix) {
+		List<String> segments = segments(template);
+		boolean has = segments.size() > prefix.size() && segments.subList(0, prefix.size()).equals(prefix);
+		return has ? segments.subList(prefix.size(), segments.size()) : segments;
 	}
 }

@@ -148,12 +148,17 @@ public class CrawlResultSaver {
 				f.params().addUrl(api.template(), sample.url());
 				f.params().addBody(sample.postData(), json);
 			});
-			api.byRole().forEach((name, observed) -> roles.find(name).ifPresent(role -> {
-				f.callers().add(role);
-				if (observed.statuses().keySet().stream().anyMatch(status -> status.matches("2\\d\\d"))) {
-					f.succeeded().add(role);
+			api.byRole().forEach((name, observed) -> {
+				// 로그인에 실패한 계정이 로그인 화면에서 부른 API는 그 역할이 부른 것이 아님
+				if (!failedNames.contains(name)) {
+					roles.find(name).ifPresent(role -> {
+						f.callers().add(role);
+						if (observed.statuses().keySet().stream().anyMatch(status -> status.matches("2\\d\\d"))) {
+							f.succeeded().add(role);
+						}
+					});
 				}
-			}));
+			});
 		}
 		for (EngineResult.Probe probe : result.replay().probes()) {
 			if (Boolean.TRUE.equals(probe.exists())) {
@@ -184,7 +189,7 @@ public class CrawlResultSaver {
 	}
 
 	private void saveEndpoints(Long runId, List<Found> found, RunRoles roles, Set<RunRoles.Role> failedRoles) {
-		int prefix = PathTemplates.commonPrefixLength(found.stream().map(Found::template).toList());
+		List<String> prefix = PathTemplates.commonPrefix(found.stream().map(Found::template).toList());
 		List<Endpoint> saved = endpoints.saveAll(found.stream().map(f -> Endpoint.builder()
 				.crawlRunId(runId)
 				.method(f.method())
