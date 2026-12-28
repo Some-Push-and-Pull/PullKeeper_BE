@@ -52,7 +52,7 @@ public class SecurityConfig {
 				.authorizeHttpRequests(auth -> auth
 						// 서버 안에서 이어 도는 요청이다. 처음 들어올 때 이미 확인했다
 						.dispatcherTypeMatchers(DispatcherType.ASYNC, DispatcherType.ERROR).permitAll()
-						// 로그인 없이 여는 주소는 여기에 더한다 (회원가입, 로그인 등)
+						// 로그인 없이 여는 주소는 위의 PUBLIC_AUTH_PATHS에 더한다 (회원가입, 로그인 등)
 						.requestMatchers(HttpMethod.POST, PUBLIC_AUTH_PATHS).permitAll()
 						.requestMatchers(SWAGGER_PATHS).permitAll()
 						.anyRequest().authenticated())

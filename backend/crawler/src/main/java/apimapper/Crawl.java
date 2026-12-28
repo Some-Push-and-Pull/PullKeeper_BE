@@ -47,8 +47,10 @@ class Crawl {
     boolean dangerItem(Item it) { return !it.popup && danger(it.text); }
     boolean deniedUrl(String u) { return Guard.excluded(u, cfg) || cfg.crawl.denyUrlPatterns.stream().anyMatch(u::contains); }
 
+    /** 볼 때마다 바뀌는 시간 문구 (방금 → 2분 전) */
+    static final Pattern AGO = rx("방금( ?전)?|(\\d+|몇) ?(초|분|시간|일|주|개월|달|년) ?전|just now|(\\d+|an?) (seconds?|secs?|minutes?|mins?|hours?|days?|weeks?|months?|years?) ago");
     static String classOf(String sig) {
-        return sig.replaceFirst("#\\d+\\z", "").replaceAll("\\s*\\(수정\\)", "").replaceAll("apimapper(-test| 테스트 항목 ?\\d*| 자동 입력 본문[^|]*)", "§").replaceAll("\\d+", "#");
+        return AGO.matcher(sig.replaceFirst("#\\d+\\z", "")).replaceAll("⏱").replaceAll("\\s*\\(수정\\)", "").replaceAll("apimapper(-test| 테스트 항목 ?\\d*| 자동 입력 본문[^|]*)", "§").replaceAll("\\d+", "#");
     }
     static String kindOf(String sig, String ctx, boolean inHeader) { return classOf(sig) + (ctx != null && !ctx.isEmpty() && !inHeader ? "@" + classOf(ctx) : ""); }
     static String kindOf(Item it) { return kindOf(it.sig, it.ctx, it.inHeader); }
@@ -385,6 +387,8 @@ class Crawl {
     final List<Deferred> deferred = new ArrayList<>();
     final Map<String, String> screens = new LinkedHashMap<>(), openerUrl = new HashMap<>();
     final Map<String, Set<String>> toggles = new HashMap<>(), headerReveals = new LinkedHashMap<>(), openers = new LinkedHashMap<>(), siblings = new HashMap<>();
+    final Set<String> known = new HashSet<>(), forced = new HashSet<>(), notFound = new LinkedHashSet<>(); final Map<String, Integer> freshVisits = new HashMap<>();
+    int lastStatus; boolean loadMiss; Map<String, Integer> noScreen;
     final Map<String, int[]> headerReopen = new HashMap<>();
     record Shared(String reqs, Set<String> pages) {}
     final Map<String, Shared> sharedDlg = new HashMap<>();
@@ -423,6 +427,7 @@ class Crawl {
             learn(req, res, body);
             count++;
             boolean noise = isPolling(url); int st = res.status();
+            if ((st == 404 || st == 400) && m.equals("GET") && missing(req, st)) loadMiss = true;
             if (!noise) state.reqCount++;
             if (cfg.store != null) ok(() -> { cfg.store.learnPath(U.of(url).pathname); if (st < 400 && body != null) cfg.store.learnJson(body); });
             if (!m.equals("GET") && !noise) state.writes.add(new Write(m, url, st));
@@ -432,9 +437,19 @@ class Crawl {
             sink.add(exchange(req, res, body));
         } catch (RuntimeException e) { /* 페이지가 닫힌 뒤 도착한 응답 */ }
     }
+    /** 화면을 열 때 그 화면의 주인공을 못 찾았는가: 화면 주소의 번호로 끝나는 API 가 404 이거나, 화면 주소와 똑같은 API 가 실패한 경우 */
+    private boolean missing(Request req, int st) {
+        String[] at = stamps.get(req);
+        if (at == null || !at[1].equals("load") || !Objects.equals(at[0], state.page)) return false;
+        String api = U.of(req.url()).pathname, here = U.of(page.url()).pathname, last = api.substring(api.lastIndexOf('/') + 1);
+        if (api.equals((cfg.apiPrefix == null ? "" : cfg.apiPrefix) + here) && !here.equals("/")) return true;
+        return st == 404 && !templSegment(last).equals(last) && Arrays.asList(here.split("/")).contains(last);
+    }
     /** 도구가 만든 데이터와 내 번호를 기억한다. 나중에 지워도 되는 것을 가릴 때 쓴다 */
     void learn(Request req, Response res, String body) {
-        ok(() -> { cfg.owned.learn(req.method(), req.url(), res.status(), body, res.headers().get("location")); Guard.learnSelf(Guard.who(context), req.url(), res.status(), body); });
+        ok(() -> {
+            var t = or(req::timing, null); long now = System.currentTimeMillis(), start = t != null && t.startTime > 0 ? (long) t.startTime : now, end = t != null && t.startTime > 0 && t.responseEnd > 0 ? (long) (t.startTime + t.responseEnd) : now;
+            cfg.owned.learn(req.method(), req.url(), res.status(), body, res.headers().get("location"), start, end); Guard.learnSelf(Guard.who(context), req.url(), res.status(), body); });
     }
     /** 쓰기 요청 보류: 위험 버튼 모의 실행 중에는 GET 이 아닌 요청 전부, 크롤 중에는 DELETE 를 항상. 기록만 하고 서버로 보내지 않는다 */
     private void onRoute(Route route) {
@@ -502,17 +517,19 @@ class Crawl {
         queue.add(page.url()); queue.add(cfg.target);
         seedQueue.addAll(seeds);
         deferConsume = !role.disposable && !cfg.crawl.consumeKeywords.isEmpty();
+        noScreen = blankScreen();
         shellDoc = or(() -> squash(context.request().get(cfg.target).text()), null);
 
         while ((!queue.isEmpty() || !seedQueue.isEmpty() || refill()) && !outOfBudget()) {
             String url = !queue.isEmpty() ? queue.poll() : seedQueue.poll();
             if (!inScope(url, cfg.scope) || deniedUrl(url)) continue;
             String key = pageKey(url);
-            if (!visited.add(key)) continue;
+            if (!visited.add(key) && !forced.contains(url)) continue;
             visit(url, key);
         }
+        missingShots();
 
-        sum.ok = true; sum.pagesVisited = new ArrayList<>(visited); sum.actions = actions; sum.apiCalls = count; sum.relogins = relogins; sum.deferred = deferred;
+        sum.ok = true; sum.notFound = new ArrayList<>(notFound); sum.pagesVisited = new ArrayList<>(visited); sum.actions = actions; sum.apiCalls = count; sum.relogins = relogins; sum.deferred = deferred;
         sum.pwPages = state.pwPages.stream().filter(u -> auth.loginUrl() == null || !pageKey(u).equals(pageKey(auth.loginUrl()))).toList();
         sum.openers = new ArrayList<>();
         openers.forEach((pk, set) -> {
@@ -554,9 +571,10 @@ class Crawl {
         return cur.stream().filter(hashBaseline::contains).count() / (double) Math.max(1, all.size()) >= 0.9;
     }
     private void goTo(String url) {
-        openHeader = null; state.action = "load"; state.page = pageKey(url);
+        loadMiss = false; openHeader = null; state.action = "load"; state.page = pageKey(url);
         if (Guard.excluded(url, cfg)) { ok(() -> page.navigate("about:blank")); return; }
         Response resp = openFresh(page, url, 15000);
+        lastStatus = resp == null ? 0 : resp.status();
         lastDoc = resp == null ? null : squash(bodyText(resp));
         settle(page, 5000);
         dismissGreeting();
@@ -602,8 +620,62 @@ class Crawl {
         if (or(() -> loc.getAttribute("data-am-vform"), null) == null) return false;
         return classCount.merge("VFORM|" + sig, 1, Integer::sum) > 2;
     }
+    /** 방금 만든 것의 상세 화면: 같은 모양의 화면을 이미 봤어도 새로 생긴 버튼(첨부 받기 등)이 있을 수 있어 화면마다 두 번까지 더 본다 */
+    private void offerNew(String url) {
+        String k = pageKey(url);
+        if (!isHttp(url) || !inScope(url, cfg.scope) || deniedUrl(url) || U.of(url).pathname.equals(templatePath(U.of(url).pathname)) || !known.add(url) || freshVisits.merge(k, 1, Integer::sum) > 2) return;
+        if (visited.contains(k)) forced.add(url); // 처음 보는 모양이면 보통 순서대로 본다
+        queue.add(url);
+        log("[crawl:" + role.name + "] 방금 만든 것의 화면 예약: " + k);
+    }
+    /** 만들기를 보낸 뒤 다른 화면으로 넘어갔으면, 그 화면과 거기 새로 생긴 링크가 방금 만든 것이다 */
+    private void landed(int writes0) {
+        if (state.writes.stream().skip(writes0).noneMatch(w -> w.status < 400) || !isHttp(page.url())) return;
+        offerNew(page.url()); for (String l : links()) { noteSib(l); offerNew(l); }
+    }
+    /** 일부러 없는 주소를 연 화면의 글자. 첫 화면을 대신 주거나 다른 곳으로 보내는 웹이면 null */
+    private Map<String, Integer> blankScreen() {
+        String none = "/apimapper-no-such-page";
+        Map<String, Integer> home = words();
+        goTo(U.of(U.of(cfg.target).pathname.replaceFirst("/\\z", "") + none, cfg.target).href());
+        U at = U.of(page.url()); Map<String, Integer> w = words();
+        if (!at.pathname.endsWith(none) || has(HASH_ROUTE, at.hash) || w.isEmpty() || alike(w, home)) return null;
+        goTo(cfg.target);
+        return alike(w, words()) ? null : w;
+    }
+    private Map<String, Integer> words() {
+        String path = or(() -> U.decodeComponent(U.of(page.url()).pathname), "");
+        String t = or(() -> (String) page.evaluate("() => document.body ? document.body.innerText : ''"), "");
+        if (path.length() > 1) t = t.replace(path, " ");
+        Map<String, Integer> m = new HashMap<>();
+        for (String w : t.replaceAll("\\d+", "#").split("\\s+")) if (!w.isEmpty()) m.merge(w, 1, Integer::sum);
+        return m;
+    }
+    private static boolean alike(Map<String, Integer> a, Map<String, Integer> b) {
+        Set<String> all = new HashSet<>(a.keySet()); all.addAll(b.keySet()); int same = 0, sum = 0;
+        for (String w : all) { int x = a.getOrDefault(w, 0), y = b.getOrDefault(w, 0); same += Math.min(x, y); sum += Math.max(x, y); }
+        return sum > 0 && same >= sum * 0.96;
+    }
+    /** 없는 화면이면 찍지 않는다. 접근 거부 화면은 권한의 결과라 찍는다 */
+    private void capture(String key) {
+        if (!cfg.crawl.screenshots || screens.containsKey(key)) return;
+        if (lastStatus == 404 || loadMiss || says404() || noScreen != null && alike(words(), noScreen)) { if (notFound.add(key)) log("[crawl:" + role.name + "] 없는 화면이라 캡처하지 않음: " + key); return; }
+        notFound.remove(key);
+        shot(page, cfg, screens, role.name, key, key.replaceAll("[^A-Za-z0-9_{}-]+", "_").replaceAll("^_+|_+\\z", ""));
+    }
+    /** 서버에 묻지 않고 화면이 스스로 404 라고 크게 적은 경우. 본문 속 숫자와 헷갈리지 않게 글자가 404 뿐인 큰 글씨만 본다 */
+    private boolean says404() {
+        return Boolean.TRUE.equals(or(() -> page.evaluate("() => [...document.querySelectorAll('h1,h2,h3,p,div,span,strong')].some((e) => !e.children.length && e.textContent.trim() === '404' && e.offsetParent && parseFloat(getComputedStyle(e).fontSize) >= 32)"), null));
+    }
+    /** 처음 연 글이 지워져 있던 화면은 같은 모양의 다른 주소로 다시 찍어 본다 */
+    private void missingShots() {
+        for (String k : List.copyOf(notFound)) for (String u : siblings.getOrDefault(k, Set.of()).stream().limit(4).toList()) {
+            if (!k.contains("{") || deniedUrl(u) || screens.containsKey(k)) break;
+            goTo(u); if (pageKey(page.url()).equals(k)) capture(k);
+        }
+    }
     private void noteSib(String l) { ok(() -> { Set<String> s = siblings.computeIfAbsent(pageKey(l), k -> new LinkedHashSet<>()); if (s.size() < 6) s.add(l); }); }
-    private void enqueueLinks(boolean dedupe) { for (String l : links()) { noteSib(l); if (!visited.contains(pageKey(l)) && !(dedupe && queue.contains(l))) queue.add(l); } }
+    private void enqueueLinks(boolean dedupe) { boolean again = revisits.getOrDefault(state.page, 0) > 0; for (String l : links()) { noteSib(l); if (again) offerNew(l); else known.add(l); if (!visited.contains(pageKey(l)) && !(dedupe && queue.contains(l))) queue.add(l); } }
 
     private Deferred defer(Item it, String here, String kind, List<String> prelude, boolean self) {
         Deferred d = new Deferred(); d.url = here; d.page = state.page; d.sig = it.sig; d.text = it.text; d.y = it.y; d.inHeader = it.inHeader; d.ctx = it.ctx; d.kind = kind; d.prelude = prelude; d.selfDestroy = self;
@@ -696,7 +768,7 @@ class Crawl {
         Progress.role(role.name, Map.of("pages", visited.size(), "actions", actions, "api", count, "held", state.held, "page", state.page, "seconds", (System.currentTimeMillis() - t0) / 1000,
                 "budget", Map.of("pages", cfg.crawl.maxPagesPerRole, "actions", cfg.crawl.maxActionsPerRole, "minutes", cfg.crawl.maxMinutesPerRole)));
         state.pageWrites = 0;
-        if (cfg.crawl.screenshots && !screens.containsKey(state.page)) shot(page, cfg, screens, role.name, state.page, state.page.replaceAll("[^A-Za-z0-9_{}-]+", "_").replaceAll("^_+|_+\\z", ""));
+        known.add(here); capture(state.page);
         enqueueLinks(false);
         trail = new ArrayList<>();
 
@@ -720,10 +792,19 @@ class Crawl {
             log("[crawl:" + role.name + "] 생성 후 재방문 예약: " + state.page + " (쓰기 성공 " + state.pageWrites + "건, " + revisits.get(state.page) + "번째)");
         }
     }
-    static void shot(Page page, Cfg cfg, Map<String, String> screens, String role, String key, String name) {
+    private static final Map<String, String> FILES = new java.util.concurrent.ConcurrentHashMap<>();
+    /** 윈도우는 대소문자를 가리지 않는다. 이미 다른 화면이 쓴 이름이면 번호를 붙인다 */
+    static String fileFor(Path dir, String key, String name) {
+        for (int i = 1; ; i++) {
+            String n = i == 1 ? name : name + "-" + i, old = FILES.putIfAbsent(dir.resolve(n).toString().toLowerCase(Locale.ROOT), key);
+            if (old == null || old.equals(key)) return n;
+        }
+    }
+    static void shot(Page page, Cfg cfg, Map<String, String> screens, String role, String key, String base) {
         ok(() -> {
             Path dir = cfg.out.resolve("screens").resolve(role);
             try { Files.createDirectories(dir); } catch (Exception e) { throw new RuntimeException(e); }
+            String name = fileFor(dir, key, base.isEmpty() ? "root" : base);
             page.screenshot(new Page.ScreenshotOptions().setPath(dir.resolve(name + ".jpg")).setType(ScreenshotType.JPEG).setQuality(45));
             screens.put(key, "screens/" + role + "/" + name + ".jpg");
         });
@@ -739,7 +820,7 @@ class Crawl {
             int w0 = state.writes.size();
             fillAndSubmit(f);
             if (state.writes.size() == w0) state.needReset = true; // 쓰기 없이 끝난 폼 = 검색, 필터
-            if (!page.url().equals(here)) goTo(here);
+            if (!page.url().equals(here)) { landed(w0); goTo(here); }
         }
     }
     /** 폼 밖에 숨어 있는 파일 입력칸 (프로필 사진처럼 고르면 바로 올라가는 것) */
@@ -838,7 +919,7 @@ class Crawl {
             classCount.merge(sc + "|" + classOf(next.sig), 1, Integer::sum);
             if (next.tpl != null && !next.tpl.isEmpty()) classCount.merge(sc + "|tpl|" + next.tpl, 1, Integer::sum);
             perPage++; actions++;
-            String before = domSig(); int pop0 = popupLayers(), w0 = state.writes.size() + state.held;
+            String before = domSig(); int pop0 = popupLayers(), writes0 = state.writes.size(), w0 = writes0 + state.held;
             lastClick = next; lastHeldDel = state.heldDelete; lastTrail = new ArrayList<>(trail);
             String label = next.text.isEmpty() ? next.sig.split("\\|")[0] : next.text;
             state.action = "click:" + label;
@@ -848,6 +929,7 @@ class Crawl {
             String after = page.url();
             if (!after.equals(here)) {
                 if (inScope(after, cfg.scope) && !visited.contains(pageKey(after))) queue.add(after);
+                landed(writes0);
                 goTo(here); state.page = pageKey(here); restoreTrail();
                 continue;
             }
