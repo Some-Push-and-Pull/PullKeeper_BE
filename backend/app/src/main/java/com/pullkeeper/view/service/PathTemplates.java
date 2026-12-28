@@ -19,6 +19,31 @@ final class PathTemplates {
 		return path.isEmpty() ? "/" : path;
 	}
 
+	/** 요청 주소를 경로 틀로 변환. 엔진의 Util.templatePath와 같은 규칙이어야 API를 찾을 수 있음 */
+	static String fromUrl(String url) {
+		String path = url.replaceFirst("[?#].*$", "").replaceFirst("^[a-zA-Z]+://[^/]*", "");
+		return path.isEmpty() ? "/" : Arrays.stream(path.split("/", -1)).map(PathTemplates::toVariable)
+				.collect(Collectors.joining("/"));
+	}
+
+	private static String toVariable(String segment) {
+		if (segment.matches("[0-9]+")) {
+			return "{id}";
+		}
+		if (segment.matches("(?i)[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")) {
+			return "{uuid}";
+		}
+		if (segment.matches("(?i)[0-9a-f]{16,}")) {
+			return "{hash}";
+		}
+		if (segment.matches("\\d{4}-\\d{2}-\\d{2}.*")) {
+			return "{date}";
+		}
+		boolean token = segment.length() >= 20 && segment.matches(".*[0-9].*") && segment.matches(".*[A-Za-z].*")
+				&& !segment.contains(".");
+		return token ? "{token}" : segment;
+	}
+
 	static List<String> segments(String path) {
 		return Arrays.stream(path.split("/")).filter(s -> !s.isEmpty()).toList();
 	}
