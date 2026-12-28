@@ -30,6 +30,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class AuthController {
 
 	private final AuthService authService;
+	private final RefreshTokenCookie refreshTokenCookie;
 
 	/** 이미 가입된 이메일이어도 같은 응답. 만든 회원의 정보를 넣으면 가입 여부가 드러남 */
 	@Operation(summary = "AUTH-001 회원가입")
@@ -57,7 +58,7 @@ public class AuthController {
 		try {
 			return withCookie(servletRequest, authService.refresh(refreshToken));
 		} catch (BusinessException e) {
-			servletResponse.setHeader(HttpHeaders.SET_COOKIE, RefreshTokenCookie.clear(servletRequest).toString());
+			servletResponse.setHeader(HttpHeaders.SET_COOKIE, refreshTokenCookie.clear(servletRequest).toString());
 			throw e;
 		}
 	}
@@ -70,15 +71,15 @@ public class AuthController {
 			HttpServletRequest servletRequest) {
 		authService.logout(refreshToken);
 		return ResponseEntity.ok()
-				.header(HttpHeaders.SET_COOKIE, RefreshTokenCookie.clear(servletRequest).toString())
+				.header(HttpHeaders.SET_COOKIE, refreshTokenCookie.clear(servletRequest).toString())
 				.body(ApiResponse.empty());
 	}
 
-	private static ResponseEntity<ApiResponse<TokenResponse>> withCookie(HttpServletRequest servletRequest,
+	private ResponseEntity<ApiResponse<TokenResponse>> withCookie(HttpServletRequest servletRequest,
 			IssuedTokens tokens) {
 		return ResponseEntity.ok()
 				.header(HttpHeaders.SET_COOKIE,
-						RefreshTokenCookie.issue(servletRequest, tokens.refreshToken()).toString())
+						refreshTokenCookie.issue(servletRequest, tokens.refreshToken()).toString())
 				.body(ApiResponse.ok(tokens.body()));
 	}
 }

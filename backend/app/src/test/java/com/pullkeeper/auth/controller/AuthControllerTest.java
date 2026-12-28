@@ -19,6 +19,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
@@ -32,7 +33,7 @@ class AuthControllerTest {
 	private static final String TOKENS_BODY = "{\"data\":{\"accessToken\":\"dummy-access\",\"displayName\":\"tester01\"}}";
 
 	private final AuthService service = mock(AuthService.class);
-	private final MockMvc mvc = MockMvcBuilders.standaloneSetup(new AuthController(service))
+	private final MockMvc mvc = MockMvcBuilders.standaloneSetup(new AuthController(service, new RefreshTokenCookie(true)))
 			.setControllerAdvice(new GlobalExceptionHandler()).build();
 
 	private MockHttpServletResponse send(MockHttpServletRequestBuilder request) throws Exception {
@@ -91,5 +92,12 @@ class AuthControllerTest {
 		verify(service).logout("old-refresh");
 
 		assertResponse(send(post("/api/auth/logout")), 200, "{\"data\":null}", "", 0);
+	}
+
+	@Test
+	@DisplayName("설정으로 Secure만 끌 수 있고 나머지 보호는 그대로다")
+	void secureCanBeTurnedOff() {
+		assertThat(new RefreshTokenCookie(false).issue(new MockHttpServletRequest(), "dummy-refresh").toString().split("; "))
+				.contains("HttpOnly", "SameSite=Strict").doesNotContain("Secure");
 	}
 }
