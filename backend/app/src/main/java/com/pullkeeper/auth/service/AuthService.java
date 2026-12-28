@@ -12,6 +12,7 @@ import java.time.LocalDateTime;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -50,7 +51,7 @@ public class AuthService {
 		}
 	}
 
-	/** 동시에 가입해 UNIQUE에 걸리면 어느 칸이 겹쳤는지 다시 조회해 처리 */
+	/** 동시에 가입해 UNIQUE에 걸리거나 데드락으로 취소되면, 어느 칸이 겹쳤는지 다시 조회해 처리 */
 	private void save(SignupRequest request, String passwordHash) {
 		for (int attempt = 1; ; attempt++) {
 			try {
@@ -61,12 +62,12 @@ public class AuthService {
 						.passwordHash(passwordHash)
 						.build());
 				return;
-			} catch (DataIntegrityViolationException e) {
+			} catch (DataIntegrityViolationException | CannotAcquireLockException e) {
 				rejectUsedLoginId(request.loginId());
 				if (users.existsByEmail(request.email())) {
 					return;
 				}
-				// 남은 경우는 public_id가 겹친 것. 새 값으로 다시 저장
+				// 아이디와 이메일이 모두 비어 있으면 새 public_id로 다시 저장
 				if (attempt == MAX_SAVE_ATTEMPTS) {
 					throw e;
 				}

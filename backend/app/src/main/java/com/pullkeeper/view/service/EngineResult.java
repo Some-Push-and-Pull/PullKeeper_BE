@@ -1,0 +1,69 @@
+package com.pullkeeper.view.service;
+
+import java.util.List;
+import java.util.Map;
+
+/** 엔진 결과 파일에서 저장에 쓰는 칸만 옮긴 모양 (C.6). 엔진은 값이 null이면 칸을 빼므로 빈 묶음으로 채움 */
+record EngineResult(List<Api> apis, List<Crawl> crawls, Replay replay) {
+
+	/** inventory.json 한 줄. key는 "GET /api/documents/{id}" 모양 */
+	record Api(String key, String method, String origin, String template, List<String> query, List<String> body,
+			List<String> headers, Boolean probed, Map<String, ByRole> byRole, List<Sample> samples) {
+		Api {
+			query = orEmpty(query);
+			body = orEmpty(body);
+			headers = orEmpty(headers);
+			byRole = orEmpty(byRole);
+			samples = orEmpty(samples);
+		}
+	}
+
+	/** statuses는 상태 코드별 횟수. 막은 요청은 "0" */
+	record ByRole(Map<String, Integer> statuses) {
+		ByRole {
+			statuses = orEmpty(statuses);
+		}
+	}
+
+	record Sample(String url, String postData) {
+	}
+
+	/** 03-crawls.json 한 줄. pagesVisited는 열어 보려고 한 화면, screens는 실제로 도착해 찍은 화면 */
+	record Crawl(String role, Boolean ok, List<String> pagesVisited, Map<String, String> screens) {
+		Crawl {
+			pagesVisited = orEmpty(pagesVisited);
+			screens = orEmpty(screens);
+		}
+	}
+
+	/** 04-replay.json */
+	record Replay(List<Row> results, List<Probe> probes) {
+		Replay {
+			results = orEmpty(results);
+			probes = orEmpty(probes);
+		}
+	}
+
+	record Row(String key, String sampleUrl, Map<String, Cell> roles) {
+		Row {
+			roles = orEmpty(roles);
+		}
+	}
+
+	record Probe(String template, String url, Boolean exists, Map<String, Cell> roles) {
+		Probe {
+			roles = orEmpty(roles);
+		}
+	}
+
+	record Cell(String result) {
+	}
+
+	private static <T> List<T> orEmpty(List<T> list) {
+		return list == null ? List.of() : list;
+	}
+
+	private static <V> Map<String, V> orEmpty(Map<String, V> map) {
+		return map == null ? Map.of() : map;
+	}
+}
