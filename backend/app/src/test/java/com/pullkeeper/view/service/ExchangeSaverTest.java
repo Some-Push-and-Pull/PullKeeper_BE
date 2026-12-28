@@ -117,6 +117,28 @@ class ExchangeSaverTest {
 	}
 
 	@Test
+	@DisplayName("비밀번호를 가려 20,000자보다 짧아진 본문도 잘림으로 적고 표시를 뗀다")
+	void marksCutBodyShortenedByMask() throws Exception {
+		String masked = "{\"passwordHash\":\"[가림:비밀번호:60]\"}";
+		EngineResult.Call cut = get("role1#11", "/documents/{id}", "load", "/api/documents/1", masked + "…(+13893)");
+		save(List.of(cut), cut);
+
+		assertThat(saved.get(0).isResTruncated()).isTrue();
+		assertThat(Files.readString(dir.resolve(saved.get(0).getResBodyFileKey()))).isEqualTo(masked);
+	}
+
+	@Test
+	@DisplayName("잘린 요청 본문은 잘린 것을 알 수 있게 표시를 남긴다")
+	void keepsCutMarkInRequestBody() throws Exception {
+		EngineResult.Call call = call("role1#11", "/documents/{id}", "submit:저장", "PUT", "/api/documents/1", JSON,
+				"{\"title\":\"a…(+500)", 200, JSON, "{}", null);
+		save(List.of(call), call);
+
+		assertThat(Files.readString(dir.resolve(saved.get(0).getReqBodyFileKey()))).endsWith("…(+500)");
+		assertThat(saved.get(0).isResTruncated()).isFalse();
+	}
+
+	@Test
 	@DisplayName("화면, API, 역할, 계기가 같은 요청은 한 줄로 저장하고 견본이 있으면 잇는다")
 	void linksScreenAndEndpoint() {
 		EngineResult.Call other = get("role1#11", "/documents/{id}?tab=info", "load", "/api/documents/2", "{}");
