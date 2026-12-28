@@ -38,10 +38,9 @@ class ExchangeSaver {
 
 	/** 본문 파일을 두는 폴더. DB에는 결과 폴더 기준의 상대 경로만 저장 */
 	private static final String BODY_DIR = "bodies";
-	/** 엔진이 20,000자에서 자르고 뒤에 붙이는 표시. 예: …(+38228) */
+	/** 엔진이 20,000자에서 자르고 뒤에 붙이는 표시. 예: …(+38228). 자른 뒤 비밀번호를 가려 본문은 더 짧을 수 있음 */
 	private static final Pattern CUT_MARK = Pattern.compile("…\\(\\+\\d+\\)\\z");
 	private static final Pattern TEXT_TYPE = Pattern.compile("json|xml|text/|javascript|x-www-form-urlencoded");
-	private static final int CUT_LENGTH = 20_000;
 
 	private final ExchangeRepository exchanges;
 	private final ScreenEndpointRepository screenEndpoints;
@@ -112,6 +111,7 @@ class ExchangeSaver {
 				.url(limit(call.url(), 2000))
 				.reqHeadersJson(call.reqHeaders())
 				.reqBodyType(bodyType(call))
+				// 요청에는 잘림 칸이 없어 엔진의 표시를 본문에 남김
 				.reqBodyFileKey(writeBody(dir, number + "-req.txt", call.postData()))
 				.blockReason(call.blockReason() == null ? null : BlockReason.valueOf(call.blockReason()))
 				.statusCode(sent ? call.status() : null)
@@ -120,7 +120,7 @@ class ExchangeSaver {
 				.resSizeBytes(call.resSizeBytes())
 				.resTruncated(Boolean.TRUE.equals(call.resTruncated()) || isCut(call.resBody()))
 				// 바이너리는 글자로 읽으면서 깨진 값이라 저장하지 않음
-				.resBodyFileKey(text ? writeBody(dir, number + "-res.txt", call.resBody()) : null)
+				.resBodyFileKey(text ? writeBody(dir, number + "-res.txt", withoutMark(call.resBody())) : null)
 				.timeMs(call.timeMs())
 				.recordedAt(LocalDateTime.ofInstant(Instant.ofEpochMilli(call.ts()), ZoneId.systemDefault()))
 				.build();
@@ -197,18 +197,21 @@ class ExchangeSaver {
 	}
 
 	private static boolean isCut(String body) {
-		return body != null && body.length() > CUT_LENGTH && CUT_MARK.matcher(body).find();
+		return body != null && CUT_MARK.matcher(body).find();
+	}
+
+	private static String withoutMark(String body) {
+		return isCut(body) ? CUT_MARK.matcher(body).replaceFirst("") : body;
 	}
 
 	private static String writeBody(Path dir, String name, String body) {
 		if (body == null || body.isEmpty()) {
 			return null;
 		}
-		String content = isCut(body) ? CUT_MARK.matcher(body).replaceFirst("") : body;
 		try {
 			Files.createDirectories(dir.resolve(BODY_DIR));
 			// 이모지 중간에서 잘린 글자가 있어도 실패하지 않도록 바이트로 저장
-			Files.write(dir.resolve(BODY_DIR).resolve(name), content.getBytes(StandardCharsets.UTF_8));
+			Files.write(dir.resolve(BODY_DIR).resolve(name), body.getBytes(StandardCharsets.UTF_8));
 		} catch (IOException e) {
 			throw new IllegalStateException("본문 파일을 저장할 수 없음: " + name, e);
 		}
