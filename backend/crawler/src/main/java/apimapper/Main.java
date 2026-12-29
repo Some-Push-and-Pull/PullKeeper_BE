@@ -254,7 +254,7 @@ public final class Main {
         for (Endpoint e : noise) for (Summary c : crawls) for (String p : List.copyOf(c.screens.keySet())) {
             if (!(prefix + p.split("\\?", 2)[0]).equals(e.template)) continue;
             String file = c.screens.remove(p); n++;
-            if (!c.screens.containsValue(file)) ok(() -> { try { Files.deleteIfExists(f(file)); } catch (java.io.IOException x) { throw new RuntimeException(x); } });
+            if (!c.screens.containsValue(file)) ok(() -> { try { Files.deleteIfExists(f(file)); Files.deleteIfExists(f(Crawl.thumbOf(file))); } catch (java.io.IOException x) { throw new RuntimeException(x); } });
             c.notFound = new ArrayList<>(c.notFound); c.notFound.add(p);
         }
         if (n > 0) { log("[normalize] API 주소를 화면처럼 연 캡처 " + n + "장 삭제"); writeJson(f("03-crawls.json"), crawls); }
