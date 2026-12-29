@@ -6,6 +6,7 @@ import static org.mockito.Mockito.when;
 
 import com.pullkeeper.auth.entity.User;
 import com.pullkeeper.view.service.ScreenCaptureService;
+import com.pullkeeper.view.service.ScreenDetailService;
 import com.pullkeeper.view.service.ScreenListService;
 import java.nio.file.Path;
 import org.junit.jupiter.api.DisplayName;
@@ -25,8 +26,8 @@ class ScreenControllerTest {
 		ScreenCaptureService captures = mock(ScreenCaptureService.class);
 		when(captures.find(101L, 5L, "thumb", 7L)).thenReturn(Path.of(name));
 
-		ResponseEntity<Resource> response =
-				new ScreenController(mock(ScreenListService.class), captures).capture(me, 101L, 5L, "thumb");
+		ResponseEntity<Resource> response = new ScreenController(mock(ScreenListService.class),
+				mock(ScreenDetailService.class), captures).capture(me, 101L, 5L, "thumb");
 
 		assertThat(response.getHeaders().getContentType()).hasToString(type);
 		assertThat(response.getHeaders().getCacheControl()).isEqualTo("max-age=86400, private");
