@@ -36,7 +36,7 @@ final class Normalize {
         }
         List<Endpoint> list = new ArrayList<>(eps.values());
         for (Endpoint e : list) {
-            e.heldOnly = e.byRole.values().stream().allMatch(r -> r.statuses.keySet().stream().allMatch("0"::equals));
+            e.heldOnly = e.byRole.values().stream().allMatch(r -> r.statuses.keySet().stream().allMatch("0"::equals)); e.recordState = e.heldOnly ? "REQUEST_ONLY" : "FULL";
             e.responseKeys = e.responseKeys.stream().limit(80).toList(); e.concreteUrls = e.concreteUrls.stream().limit(20).toList();
             e.pages.replaceAll((k, v) -> v.stream().limit(8).toList());
             e.byRole.values().forEach(r -> r.urls = new LinkedHashSet<>(r.urls.stream().limit(20).toList()));
