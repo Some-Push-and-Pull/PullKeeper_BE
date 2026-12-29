@@ -239,9 +239,10 @@ public final class Util {
         trackNet(c, cfg);
         Guard.Who who = Guard.who(c);
         // 범위 안 주소가 서버 리다이렉트로 밖이나 제외 범위를 가리키면 따라가기 전에 막는다. 막으면 빈 화면을 주고 원래 상태 코드와 크기는 x-apimapper-status, x-apimapper-size 에 남긴다
-        c.route((String u) -> isHttp(u) && inScope(u, cfg.scope) && !isAsset(u) && !isPolling(u), route -> {
+        c.route((String u) -> isHttp(u) && Guard.apiScope(u, cfg) && !isAsset(u) && !isPolling(u), route -> {
             Request req = route.request();
             boolean step = !cfg.excluded.isEmpty();
+            if (step && req.resourceType().matches("xhr|fetch|image") && !or(req::headers, Map.<String, String>of()).toString().matches("(?is).*(text/event-stream|multipart/).*")) { hops(c, cfg, who, route); return; }
             if (!req.method().equals("GET") && !step || !req.resourceType().equals("document")) { ok(route::fallback); return; }
             try {
                 APIResponse resp = route.fetch(new Route.FetchOptions().setMaxRedirects(0));
@@ -261,7 +262,7 @@ public final class Util {
                 route.fulfill(new Route.FulfillOptions().setResponse(resp));
             } catch (Exception e) { ok(route::abort); }
         });
-        c.route((String u) -> isHttp(u) && (!isAsset(u) || !inScope(u, cfg.scope) || Guard.excluded(u, cfg)), route -> { // 나중에 등록한 것이 먼저 돈다
+        c.route((String u) -> isHttp(u), route -> { // 나중에 등록한 것이 먼저 돈다
             Request req = route.request(); String url = req.url(), m = req.method(), rt = req.resourceType();
             Guard.Zone z = Guard.zone(url, cfg);
             boolean nav = or(req::isNavigationRequest, false) || rt.equals("document");
@@ -270,12 +271,41 @@ public final class Util {
             }
             String why = z == Guard.Zone.OUT ? null : Guard.why(cfg, who, m, url, READ.contains(m) ? null : bodyOf(req));
             if (why == null) { ok(route::fallback); return; }
-            if (who.onBlocked != null && !isAsset(url) && !isPolling(url)) ok(() -> who.onBlocked.accept(req, why));
+            if (who.onBlocked != null && !(isAsset(url) && READ.contains(m)) && !isPolling(url)) ok(() -> who.onBlocked.accept(req, why));
             ok(() -> route.abort("aborted"));
         });
         if (cfg.crawl.readOnly || !cfg.excluded.isEmpty()) // 웹소켓으로 나가는 말은 읽기인지 알 수 없다. 여기서 서버로 잇지 않으면 아무것도 나가지 않는다
             c.routeWebSocket((String u) -> cfg.crawl.readOnly || Guard.excluded(u.replaceFirst("^ws", "http"), cfg) || Guard.zone(u.replaceFirst("^ws", "http"), cfg) == Guard.Zone.OUT, ws -> { });
         return who;
+    }
+
+    /**
+     * 화면이 fetch 로 부른 주소를 서버가 다른 곳으로 보내면, 브라우저가 따라가기 전에 어디까지 가는지 먼저 본다. 막을 곳이 나오면 원래 응답에서 location 만 빼고 준다.
+     * 그래서 옮겨 간 주소의 조회는 두 번 나간다. 저장 요청을 그대로 옮기는 307, 308 은 두 번 보낼 수 없어 첫 주소만 본다
+     */
+    private static void hops(BrowserContext c, Cfg cfg, Guard.Who who, Route route) {
+        Request req = route.request();
+        try {
+            APIResponse first = route.fetch(new Route.FetchOptions().setMaxRedirects(0)), resp = first; String url = req.url(), m = req.method();
+            for (int hop = 0; ; hop++) {
+                String loc = resp.headers().get("location"); int st = resp.status();
+                if (loc == null || !Set.of(301, 302, 303, 307, 308).contains(st)) break;
+                String dest = U.of(loc, url).href(); if (!isHttp(dest)) break;
+                if (st < 307 && !READ.contains(m)) m = "GET";
+                boolean out = !Guard.apiScope(dest, cfg); String why = out ? null : Guard.why(cfg, who, m, dest, READ.contains(m) ? null : bodyOf(req));
+                if (out || why != null || hop >= 10) {
+                    if (out) Progress.blocked(m, dest); else if (Guard.EXCLUDED.equals(why) && m.equals("GET")) who.onRedirect.accept(dest); else log("[guard] 서버가 옮기려 한 주소를 막음: " + m + " " + cut(dest, 100));
+                    Map<String, String> h = new LinkedHashMap<>(first.headers()); h.remove("location");
+                    route.fulfill(new Route.FulfillOptions().setStatus(first.status()).setHeaders(h).setBodyBytes(first.body())); return;
+                }
+                if (!READ.contains(m)) break;
+                Map<String, String> h = new LinkedHashMap<>(req.headers()); boolean same = U.of(dest).host.equals(U.of(req.url()).host);
+                h.keySet().removeIf(k -> k.matches("(?i)content-.*|host|cookie") || !same && k.equalsIgnoreCase("authorization"));
+                var o = com.microsoft.playwright.options.RequestOptions.create().setMethod(m).setMaxRedirects(0); h.forEach(o::setHeader);
+                resp = c.request().fetch(dest, o); url = dest;
+            }
+            route.fulfill(new Route.FulfillOptions().setResponse(first));
+        } catch (Exception e) { ok(route::abort); }
     }
 
     // ---------- 브라우저 없이 보내는 요청 ----------
