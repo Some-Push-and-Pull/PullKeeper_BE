@@ -9,6 +9,7 @@ public final class Model {
         public String role, page, action, method, url, resourceType, postData, resBody, blockReason;
         public Map<String, String> reqHeaders = Map.of(), resHeaders = Map.of();
         public int status; public Boolean held; public long ts;
+        /** 걸린 시간(밀리초), 자르기 전 응답 크기(바이트), 본문을 잘랐는지. 응답이 없으면 적지 않는다 */ public Integer timeMs, resSizeBytes; public Boolean resTruncated;
         /** 진입 판정을 하려고 연 화면의 요청. 그 역할이 쓰는 API 로 세지 않는다 */ @JsonIgnore public boolean forced;
         boolean isHeld() { return Boolean.TRUE.equals(held); }
     }
@@ -43,7 +44,7 @@ public final class Model {
     @JsonInclude(JsonInclude.Include.ALWAYS)
     public static class Access { public String role, template, url, access; public boolean isEstimated; public String reason, redirectTo; public List<String> blockedUrls = List.of(); public String capture, capturedAt; }
     public static class Sample {
-        public String role, page, action, url, method, postData, resBody, blockReason; public int status;
+        public String role, page, action, url, method, postData, resBody, blockReason; public int status; public Long ts; public Integer timeMs, resSizeBytes; public Boolean resTruncated;
         public Map<String, String> reqHeaders, resHeaders; @JsonIgnore public Map<String, String> rawReqHeaders = Map.of();
     }
     public static class ByRole { public int count; public Map<String, Integer> statuses = new LinkedHashMap<>(); public Set<String> urls = new LinkedHashSet<>(); }
@@ -56,10 +57,14 @@ public final class Model {
     }
     public static class Candidate { public String template, source, url, fillAs; public List<String> altUrls = List.of(); public Map<String, String> roleUrls = new LinkedHashMap<>(); public boolean dictionary, suffixed; }
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public static class Cell { public Boolean observed, sameShapeAsOwner, differs; public String result, bodySample, url; public Integer status, baseline; }
+    /** 역할 하나의 재호출 결과. 요청과 응답은 다시 부른 칸에만 있다. 탐침의 요청과 응답은 04-probe-exchanges.json 에 둔다 */
+    public static class Cell {
+        public Boolean observed, sameShapeAsOwner, differs; public String result, url; public Integer status, baseline;
+        public Map<String, String> reqHeaders, resHeaders; public String postData, resBody; public Long ts; public Integer timeMs, resSizeBytes; public Boolean resTruncated;
+    }
     public static class Tamper { public String role, header, value, result; public int status; }
     public static class Row { public String key, method, template, sampleUrl, sampleRole; public Map<String, Cell> roles = new LinkedHashMap<>(); public List<Tamper> tamper = new ArrayList<>(); public Boolean held, destructive; }
-    public static class ProbeRow { public String template, source, url; public Map<String, Cell> roles = new LinkedHashMap<>(); public boolean exists; @JsonIgnore public List<Exchange> calls = Collections.synchronizedList(new ArrayList<>()); }
+    public static class ProbeRow { public String template, source, url; public Map<String, Cell> roles = new LinkedHashMap<>(); public boolean exists; /** 401 이나 500번대만 와서 있는지 알 수 없음. 그 외에는 적지 않는다 */ public Boolean inconclusive; @JsonIgnore public List<Exchange> calls = Collections.synchronizedList(new ArrayList<>()); }
     public static class ReplayResult { public List<Row> results = new ArrayList<>(); public List<ProbeRow> probes = new ArrayList<>(); public String anyAuthRole; @JsonIgnore public List<Exchange> probeExchanges = new ArrayList<>(); }
     public static class Issue { public String severity, type, endpoint, role, url, detail; Issue() {} Issue(String s, String t, String e, String r, String u, String d) { severity = s; type = t; endpoint = e; role = r; url = u; detail = d; } }
     public static class PathCand { public String path, kind; public List<String> from = new ArrayList<>(); }

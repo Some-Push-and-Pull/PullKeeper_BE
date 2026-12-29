@@ -137,9 +137,9 @@ final class Replay {
         Map<String, Cell> cells = new ConcurrentHashMap<>();
         java.util.function.Consumer<Cfg.Role> one = role -> {
             if (!testable) { cells.put(role.name, cell(ep, role, "SKIPPED_UNSAFE")); return; }
-            Res r = call(ep.method, sm.url, headers(sm.url, sm.rawReqHeaders, role.name, null, null), sm.postData);
-            Cell c = cell(ep, role, classify(r, spaIndex));
-            c.status = r.status(); c.sameShapeAsOwner = c.result.equals("ALLOW") && owner != null && owner.equals(shape(r.body())); c.bodySample = truncate(r.body(), 600);
+            Map<String, String> h = headers(sm.url, sm.rawReqHeaders, role.name, null, null); Res r = call(ep.method, sm.url, h, sm.postData);
+            Cell c = cell(ep, role, classify(r, spaIndex)); keep(c, sm.url, h, sm.postData, r);
+            c.status = r.status(); c.sameShapeAsOwner = c.result.equals("ALLOW") && owner != null && owner.equals(shape(r.body()));
             cells.put(role.name, c);
             nap(cfg.replay.delayMs);
         };
@@ -168,21 +168,31 @@ final class Replay {
     }
     private static Cell cell(Endpoint ep, Cfg.Role r, String result) { Cell c = new Cell(); c.observed = ep.byRole.containsKey(r.name); c.result = result; return c; }
 
+    private static final Pattern SECRET = rx("^(authorization|cookie|set-cookie)\\z|token|csrf|xsrf|secret|session|api-?key");
+    /** 역할을 바꿔 다시 부른 요청과 응답을 남긴다. 토큰과 쿠키는 앞부분만 남기고 가린다 */
+    static void keep(Cell c, String url, Map<String, String> h, String body, Res r) {
+        c.url = url; c.reqHeaders = secret(h); c.postData = body; c.ts = System.currentTimeMillis();
+        if (r.status() == 0) return;
+        c.resHeaders = secret(r.flat()); c.resBody = truncate(r.body(), MAX_BODY); c.timeMs = r.timeMs(); c.resSizeBytes = r.size(); c.resTruncated = r.body().length() > MAX_BODY;
+    }
+    private static Map<String, String> secret(Map<String, String> h) { Map<String, String> m = new LinkedHashMap<>(); h.forEach((k, v) -> m.put(k, has(SECRET, k) ? cut(v, 18) + "…" : v)); return m; }
+
     private Res get(String url, Cfg.Role role) { return call("GET", url, headers(url, Map.of("accept", "application/json"), role.name, null, null), null); }
     /** 탐침의 요청과 응답을 크롤 기록과 같은 모양으로 남긴다 */
     private Res ask(ProbeRow row, String url, Cfg.Role role) {
         Map<String, String> h = headers(url, Map.of("accept", "application/json"), role.name, null, null); Res r = call("GET", url, h, null);
         if (r.status() == 0) return r;
         Exchange x = new Exchange(); x.role = role.name; x.action = "probe"; x.method = "GET"; x.url = url; x.resourceType = "probe"; x.reqHeaders = new LinkedHashMap<>(h); x.ts = System.currentTimeMillis();
-        x.status = r.status(); x.resHeaders = new LinkedHashMap<>(); r.headers().forEach((k, v) -> x.resHeaders.put(k, String.join(", ", v))); x.resBody = truncate(r.body(), 20000);
+        x.status = r.status(); x.resHeaders = r.flat(); x.resBody = truncate(r.body(), MAX_BODY);
+        x.timeMs = r.timeMs(); x.resSizeBytes = r.size(); x.resTruncated = r.body().length() > MAX_BODY;
         row.calls.add(x);
         return r;
     }
-    /** 응답으로 있는 것이 확인된 탐침만: 성공했거나, 값이 틀렸다고 답한 것. 오류(5xx)와 거부만 받은 것은 진짜인지 알 수 없다 */
+    /** 응답으로 있는 것이 확인된 탐침만: 성공했거나, 값이 틀렸다고 답한 것. 오류(5xx)와 거부만 받은 것은 진짜인지 알 수 없다. 역할별 404 와 500번대는 마지막에 고른 주소로 보낸 것만 남긴다 */
     static List<Exchange> proven(ProbeRow row) {
         List<Exchange> all; synchronized (row.calls) { all = new ArrayList<>(row.calls); }
         if (!row.exists || row.roles.values().stream().noneMatch(c -> truthy(c.differs) && c.result.matches("ALLOW|CLIENT_\\d+"))) return List.of();
-        all.removeIf(x -> x.status == 404 || x.status >= 500);
+        all.removeIf(x -> { Cell c = row.roles.get(x.role); return (x.status == 404 || x.status >= 500) && !x.url.equals(c != null && c.url != null ? c.url : row.url); });
         all.sort(Comparator.comparingInt(x -> x.status < 300 ? 0 : 1));
         return all;
     }
@@ -231,8 +241,8 @@ final class Replay {
             Cell x = new Cell(); x.result = res2; x.status = r2.status(); x.baseline = b2; x.differs = true; x.url = ru; row.roles.put(role.name, x);
         }
         if (c.dictionary && hit.getAsBoolean()) roles.stream().filter(r -> !first.contains(r)).forEach(one);
-        row.exists = hit.getAsBoolean();
-        if (c.dictionary && !row.exists) return; // 사전 후보 중 없는 것은 남기지 않는다
+        decide(row, hit.getAsBoolean(), c.dictionary);
+        if (c.dictionary && !row.exists && row.inconclusive == null) return; // 사전 후보 중 없는 것은 남기지 않는다
         out.add(row);
         String last = c.template.substring(c.template.lastIndexOf('/') + 1);
         if (row.exists && !last.matches("\\{.*\\}") && !c.suffixed && row.roles.values().stream().anyMatch(r -> r.result.equals("ALLOW")))
@@ -242,6 +252,13 @@ final class Replay {
                 Candidate n = new Candidate(); n.template = t; n.url = url.replaceFirst("[?#].*\\z", "") + w; n.source = "dictionary(suffix, 2단계)"; n.dictionary = n.suffixed = true;
                 q.add(n);
             }
+    }
+
+    /** 있는 주소인지 정한다. 401 이나 500번대만 온 것은 있는지 알 수 없다. 사전으로 만든 주소는 없는 주소와 다르게 답했을 때만 적는다 */
+    static void decide(ProbeRow row, boolean hit, boolean dictionary) {
+        java.util.function.Predicate<Cell> bad = c -> c.result.matches("DENY_401|ERROR_5XX");
+        row.exists = hit && row.roles.values().stream().anyMatch(c -> truthy(c.differs) && !ABSENT.contains(c.result) && !bad.test(c));
+        if (!row.exists && (hit || !dictionary && !row.roles.isEmpty() && row.roles.values().stream().allMatch(bad))) row.inconclusive = true;
     }
 
     /** 재검증 결과에서 권한 이상 징후를 뽑는다 */

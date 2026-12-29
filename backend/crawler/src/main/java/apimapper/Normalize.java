@@ -30,6 +30,7 @@ final class Normalize {
                 Sample s = new Sample();
                 s.role = x.role; s.page = x.page; s.action = x.action; s.url = x.url; s.method = x.method; s.reqHeaders = maskHeaders(x.reqHeaders); s.rawReqHeaders = x.reqHeaders; s.postData = x.postData;
                 s.status = x.status; s.resHeaders = maskHeaders(x.resHeaders); s.resBody = x.resBody; s.blockReason = x.blockReason;
+                s.ts = x.ts; s.timeMs = x.timeMs; s.resSizeBytes = x.resSizeBytes; s.resTruncated = x.resTruncated;
                 e.samples.add(s);
             }
         }
