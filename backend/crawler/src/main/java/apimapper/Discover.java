@@ -4,6 +4,7 @@ import apimapper.Model.*;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.*;
+import java.util.stream.Collectors;
 import static apimapper.Util.*;
 
 /** 1, 2단계: 사이트 유형 판별과 공개 경로 확인, JS 번들 속 경로 문자열과 katana 로 후보 수집 */
@@ -13,7 +14,7 @@ final class Discover {
             "/actuator", "/api/actuator", "/actuator/mappings", "/api/actuator/mappings", "/.well-known/security.txt");
 
     static Fp fingerprint(Cfg cfg) {
-        Fp f = new Fp();
+        Fp f = new Fp(); long t0 = System.currentTimeMillis();
         Res root = send(HTTP, "GET", cfg.target, Map.of(), null, 8000);
         String html = root.body();
         Matcher m = rx("<script[^>]+src=[\"']([^\"']+)[\"']").matcher(html);
@@ -24,20 +25,28 @@ final class Discover {
         f.markers.put("nuxt", html.contains("__NUXT__"));
         f.markers.put("vite", has(Pattern.compile("type=[\"']module[\"']"), html));
         f.markers.put("angular", has(Pattern.compile("ng-version|<app-root"), html));
+        // 오류 페이지는 한 번만 부른다. 첫 응답까지 합쳐 10초를 넘기지 않는다
+        Res err = send(HTTP, "GET", U.of(TechStack.MISSING_PATH, cfg.target).href(), Map.of("Accept", "text/html,*/*;q=0.8"), null, (int) Math.max(1000, 10000 - (System.currentTimeMillis() - t0)));
+        if (err.status() != 0) f.errorPage = seen(TechStack.MISSING_PATH, err);
+        TechStack.identify(f, root, err);
         boolean spa = (f.markers.get("reactRoot") || f.markers.get("nextData") || f.markers.get("nuxt") || f.markers.get("angular")) && text.length() < 400;
         if (cfg.discover.probeWellKnown) for (String p : WELL_KNOWN) {
             Res r = send(HTTP, "GET", U.of(p, cfg.target).href(), Map.of(), null, 8000);
             // SPA 는 모르는 경로에도 첫 화면을 준다 → 루트와 같은 HTML 이면 '없음'
             if (r.status() == 0 || r.status() == 404 || r.ct().contains("text/html") && r.body().equals(html)) continue;
-            WellKnown w = new WellKnown(); w.path = p; w.status = r.status(); w.contentType = r.ct(); w.size = r.body().length(); w.sample = cut(r.body(), 300);
-            f.wellKnown.add(w);
+            f.wellKnown.add(seen(p, r));
         }
         f.target = cfg.target; f.status = root.status(); f.server = root.h("server"); f.poweredBy = root.h("x-powered-by");
         for (String k : List.of("content-security-policy", "x-frame-options", "strict-transport-security", "x-content-type-options")) if (root.h(k) != null) f.securityHeaders.put(k, root.h(k));
         f.type = spa ? "SPA (client-rendered)" : "server-rendered / hybrid";
         f.strategy = spa ? "브라우저 상호작용 크롤 위주 + JS 번들 문자열 추출 보강" : "링크 크롤(katana) 위주 + 브라우저 크롤 보강";
         log("[fingerprint] " + f.type + ", scripts=" + f.scripts.size() + ", well-known hits=" + f.wellKnown.size());
+        log("[fingerprint] " + f.techStack.stream().map(t -> t.kind + "=" + t.name).collect(Collectors.joining(", ")) + ", 버전 노출 " + f.versionLeaks.size() + "건");
         return f;
+    }
+    private static WellKnown seen(String path, Res r) {
+        WellKnown w = new WellKnown(); w.path = path; w.status = r.status(); w.contentType = r.ct(); w.size = r.body().length(); w.sample = cut(r.body(), 300);
+        return w;
     }
 
     private static final Pattern STR = Pattern.compile("([\"'`])(/[A-Za-z0-9_\\-./{}$:?=&]*?)\\1");

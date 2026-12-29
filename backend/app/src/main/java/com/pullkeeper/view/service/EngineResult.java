@@ -4,11 +4,11 @@ import java.util.List;
 import java.util.Map;
 
 /** 엔진 결과 파일에서 저장에 쓰는 칸만 옮긴 모양 (C.6). 엔진은 값이 null이면 칸을 빼므로 빈 묶음으로 채움 */
-record EngineResult(List<Api> apis, List<Crawl> crawls, Replay replay) {
+record EngineResult(List<Api> apis, List<Crawl> crawls, Replay replay, List<Call> calls) {
 
 	/** inventory.json 한 줄. key는 "GET /api/documents/{id}" 모양 */
 	record Api(String key, String method, String origin, String template, List<String> query, List<String> body,
-			List<String> headers, Boolean probed, Map<String, ByRole> byRole, List<Sample> samples) {
+			List<String> headers, Boolean probed, Map<String, ByRole> byRole, List<Call> samples) {
 		Api {
 			query = orEmpty(query);
 			body = orEmpty(body);
@@ -25,7 +25,17 @@ record EngineResult(List<Api> apis, List<Crawl> crawls, Replay replay) {
 		}
 	}
 
-	record Sample(String url, String postData) {
+	/**
+	 * 요청 하나. 03-exchanges.json의 한 줄이고 inventory.json의 samples도 같은 모양.
+	 * samples에는 ts가 없고 토큰이 잘려 있음. timeMs, resSizeBytes, resTruncated는 엔진이 T93에서 추가
+	 */
+	record Call(String role, String page, String action, String method, String url, Map<String, String> reqHeaders,
+			String postData, Integer status, Map<String, String> resHeaders, String resBody, String blockReason, Long ts,
+			Integer timeMs, Integer resSizeBytes, Boolean resTruncated) {
+		Call {
+			reqHeaders = orEmpty(reqHeaders);
+			resHeaders = orEmpty(resHeaders);
+		}
 	}
 
 	/** 03-crawls.json 한 줄. pagesVisited는 열어 보려고 한 화면, screens는 실제로 도착해 찍은 화면 */

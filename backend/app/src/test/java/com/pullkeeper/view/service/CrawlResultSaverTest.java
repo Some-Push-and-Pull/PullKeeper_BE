@@ -2,7 +2,11 @@ package com.pullkeeper.view.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 import com.pullkeeper.crawl.entity.CrawlRun;
 import com.pullkeeper.view.entity.CollectSource;
@@ -24,6 +28,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Predicate;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -45,6 +50,7 @@ class CrawlResultSaverTest {
 	@TempDir Path dir;
 
 	private final List<Object> stored = new ArrayList<>();
+	private final ExchangeSaver exchangeSaver = mock(ExchangeSaver.class);
 	private String inventory;
 	private String crawls;
 	private String replay;
@@ -167,6 +173,15 @@ class CrawlResultSaverTest {
 	}
 
 	@Test
+	@DisplayName("요청과 응답 저장에 저장한 화면과 API의 번호를 넘긴다")
+	void passesSavedIds() throws Exception {
+		save();
+		verify(exchangeSaver).save(eq(dir), any(), any(), eq(Set.of("role3#31")),
+				argThat(ids -> ids.get("/documents/{id}").equals(one(Screen.class, s -> s.getRouteTemplate().equals("/documents/{id}")).getId())),
+				argThat(ids -> ids.get("GET /api/documents/{id}").equals(endpoint("GET", "/api/documents/{id}").getId())));
+	}
+
+	@Test
 	@DisplayName("변환하지 못하는 값이나 결과 폴더 밖의 경로가 있으면 예외를 던진다")
 	void rejectsBadResult() {
 		String good = replay;
@@ -182,11 +197,12 @@ class CrawlResultSaverTest {
 		Files.writeString(dir.resolve("inventory.json"), inventory);
 		Files.writeString(dir.resolve("03-crawls.json"), crawls);
 		Files.writeString(dir.resolve("04-replay.json"), replay);
+		Files.writeString(dir.resolve("03-exchanges.json"), "[]");
 		JsonMapper json = JsonMapper.builder().build();
 		new CrawlResultSaver(new EngineResultReader(json), json, repository(ScreenRepository.class),
 				repository(ScreenRoleViewRepository.class), repository(EndpointRepository.class),
 				repository(EndpointSourceRepository.class), repository(EndpointParamRepository.class),
-				repository(EndpointRoleAccessRepository.class))
+				repository(EndpointRoleAccessRepository.class), exchangeSaver)
 				.save(CrawlRun.builder().id(1L).projectId(1L).configSnapshotJson(SNAPSHOT).resultDir(dir.toString()).build());
 	}
 
