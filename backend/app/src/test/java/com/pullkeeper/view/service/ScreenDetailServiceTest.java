@@ -23,10 +23,8 @@ import com.pullkeeper.view.entity.ScreenLabel;
 import com.pullkeeper.view.entity.ScreenRoleView;
 import com.pullkeeper.view.entity.TriggerKind;
 import com.pullkeeper.view.entity.UiElement;
-import com.pullkeeper.view.entity.UnknownReason;
 import com.pullkeeper.view.repository.EndpointRepository;
 import com.pullkeeper.view.repository.EndpointRoleAccessRepository;
-import com.pullkeeper.view.repository.ExchangeRepository;
 import com.pullkeeper.view.repository.ScreenEndpointRepository;
 import com.pullkeeper.view.repository.ScreenLabelRepository;
 import com.pullkeeper.view.repository.ScreenRepository;
@@ -58,7 +56,7 @@ class ScreenDetailServiceTest {
 	private final ScreenEndpointRepository screenEndpoints = mock(ScreenEndpointRepository.class);
 	private final EndpointRoleAccessRepository accesses = mock(EndpointRoleAccessRepository.class);
 	private final ScreenDetailService service = new ScreenDetailService(runAccess, screens, labels, endpoints, uiElements,
-			new ScreenSummaries(screenRoleViews, screenEndpoints, accesses, endpoints, mock(ExchangeRepository.class)));
+			new ScreenSummaries(screenRoleViews, screenEndpoints, accesses, endpoints));
 
 	@BeforeEach
 	void setUp() {
@@ -140,15 +138,14 @@ class ScreenDetailServiceTest {
 				ScreenRoleView.builder().screenId(SCREEN).targetRoleId(STAFF).access(ScreenAccess.UNKNOWN)
 						.unknownReason("열었지만 도착을 확인하지 못함").build()));
 		when(screenEndpoints.findByScreenIdIn(List.of(SCREEN))).thenReturn(List.of(
-				link(501L, ADMIN, TriggerKind.ENTRY, null), link(501L, STAFF, TriggerKind.ENTRY, null)));
-		when(accesses.findByEndpointIdIn(Set.of(501L))).thenReturn(List.of(failed(ADMIN), failed(STAFF)));
+				failed(ADMIN), failed(STAFF)));
 		assertThat(service.get(SCREEN, ME).views()).extracting(ScreenDetailResponse.View::unknownReason).containsExactly(
 				"화면을 열 때 보낸 요청이 모두 실패함", "열었지만 도착을 확인하지 못함, 화면을 열 때 보낸 요청이 모두 실패함");
 	}
 
-	private static EndpointRoleAccess failed(Long roleId) {
-		return EndpointRoleAccess.builder().endpointId(501L).targetRoleId(roleId).result(AccessResult.UNKNOWN)
-				.unknownReason(UnknownReason.SERVER_ERROR).build();
+	private static ScreenEndpoint failed(Long roleId) {
+		return ScreenEndpoint.builder().screenId(SCREEN).endpointId(501L).targetRoleId(roleId).triggerKind(TriggerKind.ENTRY)
+				.statusCode(500).build();
 	}
 
 	@Test
