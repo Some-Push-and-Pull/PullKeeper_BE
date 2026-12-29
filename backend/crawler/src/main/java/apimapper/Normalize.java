@@ -67,17 +67,17 @@ final class Normalize {
     }
     private static void add(Map<String, Candidate> out, Set<String> known, String path, String source) {
         String t = templatePath(path.replace("{param}", "{id}").replaceAll("/:[A-Za-z_]+", "/{id}"));
-        if (known.contains(t) || out.containsKey(t)) return;
+        if (known.contains(t) || out.containsKey(t) || ApiDocs.forbidden(t)) return;
         Candidate c = new Candidate(); c.template = t; c.source = source; out.put(t, c);
     }
 
     static List<String> routeSeeds(Discovered d, Katana k, Cfg cfg, String prefix) {
         Set<String> s = new LinkedHashSet<>();
         for (PathCand c : d.candidates) {
-            if (c.kind.equals("api-doc") || !prefix.isEmpty() && c.path.startsWith(prefix) || c.path.matches(".*[{:$].*") || c.path.split("/").length > 4) continue;
+            if (c.kind.equals("api-doc") || !prefix.isEmpty() && c.path.startsWith(prefix) || c.path.matches(".*[{:$].*") || c.path.split("/").length > 4 || ApiDocs.forbidden(c.path)) continue;
             s.add(U.of(c.path, cfg.target).href());
         }
-        for (String u : k.urls) if (prefix.isEmpty() || !U.of(u).pathname.startsWith(prefix)) s.add(u);
+        for (String u : k.urls) if (prefix.isEmpty() || !U.of(u).pathname.startsWith(prefix)) if (!ApiDocs.forbidden(u)) s.add(u);
         return new ArrayList<>(s);
     }
 
@@ -101,7 +101,7 @@ final class Normalize {
     }
     private static String join(String[] a, int n) { return String.join("/", Arrays.copyOf(a, n)); }
     private static void push(List<Candidate> out, Set<String> known, String t, String url, String src) {
-        if (!known.add(t)) return;
+        if (ApiDocs.forbidden(t) || !known.add(t)) return;
         Candidate c = new Candidate(); c.template = t; c.url = url; c.source = src; c.dictionary = true; out.add(c);
     }
 }

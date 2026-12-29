@@ -34,7 +34,7 @@ final class Discover {
             if (r.status() == 0 || r.status() == 404 || r.ct().contains("text/html") && r.body().equals(html)) continue;
             f.wellKnown.add(seen(p, r));
         }
-        if (cfg.discover.probeWellKnown) ApiDocs.find(cfg, f, err.status());
+        if (cfg.discover.probeWellKnown) ApiDocs.find(cfg, f, root, err);
         f.target = cfg.target; f.status = root.status(); f.server = root.h("server"); f.poweredBy = root.h("x-powered-by");
         for (String k : List.of("content-security-policy", "x-frame-options", "strict-transport-security", "x-content-type-options")) if (root.h(k) != null) f.securityHeaders.put(k, root.h(k));
         f.type = spa ? "SPA (client-rendered)" : "server-rendered / hybrid";

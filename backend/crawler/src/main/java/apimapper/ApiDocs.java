@@ -34,8 +34,12 @@ final class ApiDocs {
         return new ArrayList<>(out);
     }
 
-    /** missing: 없는 API 주소의 응답 코드. 보내지 못했으면 0 */
-    static void find(Cfg cfg, Fp f, int missing) {
+    /** /actuator 아래에서 부르지 않는 주소. 문서나 자바스크립트에 적혀 있어도 부르지 않는다 */
+    static boolean forbidden(String path) { return has(FORBIDDEN, path); }
+    private static final java.util.regex.Pattern FORBIDDEN = rx("/actuator/(?!mappings/?(?:[?#]|\\z))[^/?#]");
+
+    /** root: 첫 화면, err: 없는 API 주소의 응답. 보내지 못했으면 코드가 0 */
+    static void find(Cfg cfg, Fp f, Res root, Res err) {
         long end = System.currentTimeMillis() + TIME_LIMIT_MS; int sent = 0;
         for (String p : order(f.techStack)) {
             String url = U.of(p, cfg.target).href();
@@ -44,9 +48,11 @@ final class ApiDocs {
             if (sent >= MAX_REQUESTS || left < 500) break;
             if (sent++ > 0) nap(100);
             Res r = send(HTTP, "GET", url, Map.of("Accept", "application/json, */*;q=0.5"), null, (int) Math.min(5000, left));
-            ApiDoc d = new ApiDoc(); d.path = p; d.status = r.status(); d.result = judge(p, r, missing); f.apiDocs.add(d);
+            ApiDoc d = new ApiDoc(); d.path = p; d.status = r.status(); d.result = judge(p, r, err.status()); f.apiDocs.add(d);
             if (d.result.equals(FOUND)) d.endpointCount = read(cfg, url, parse(r.body()), f.docPaths);
-            if (!Set.of(NONE, UNKNOWN).contains(d.result)) f.wellKnown.add(Discover.seen(p, r));
+            // 문서가 아니어도 로그인 없이 열린 주소는 적는다. 첫 화면이나 없는 주소의 응답과 같으면 열린 것이 아니다
+            boolean open = r.status() == 200 && !r.body().equals(root.body()) && !r.body().equals(err.body());
+            if (open || !Set.of(NONE, UNKNOWN).contains(d.result)) f.wellKnown.add(Discover.seen(p, r));
         }
         log("[fingerprint] API 문서 주소 " + sent + "개 확인: " + f.apiDocs.stream().filter(d -> !d.result.equals(NONE)).map(d -> d.path + "=" + d.result).toList() + ", 문서 속 주소 " + f.docPaths.size() + "개");
     }
@@ -66,12 +72,14 @@ final class ApiDocs {
         boolean mine = true;
         if (!server.isEmpty() && !server.contains("{")) try { U u = U.of(server, docUrl); base = u.pathname; mine = inScope(u.href(), cfg.scope); } catch (RuntimeException e) { /* 읽을 수 없는 주소는 없는 것으로 본다 */ }
         base = base.replaceFirst("/+\\z", "");
-        int n = 0;
+        int n = 0, left = 0;
         for (var it = doc.path("paths").fields(); it.hasNext(); ) {
             var e = it.next(); String p = e.getKey();
             for (var m = e.getValue().fieldNames(); m.hasNext(); ) if (METHODS.contains(m.next())) n++;
-            if (mine && p.startsWith("/") && p.length() <= 200 && !p.matches("(?s).*[\\s?#].*") && paths.size() < MAX_PATHS) paths.add(base + p);
+            if (!mine || forbidden(base + p)) { left++; continue; }
+            if (p.startsWith("/") && p.length() <= 200 && !p.matches("(?s).*[\\s?#].*") && paths.size() < MAX_PATHS) paths.add(base + p);
         }
+        if (left > 0) log("[fingerprint] 문서 " + U.of(docUrl).pathname + " 의 주소 " + left + "개는 부르지 않음: " + (mine ? "/actuator 아래의 막은 주소" : "문서에 적힌 서버(" + cut(server, 80) + ")가 진단 범위 밖"));
         return n;
     }
 }
