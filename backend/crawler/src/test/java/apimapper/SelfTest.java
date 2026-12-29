@@ -230,15 +230,17 @@ public class SelfTest {
             else if (p.equals("/busy")) send(x, 200, "<p id=n></p><script>setInterval(()=>{n.textContent=Math.random()},50)</script>");
             else if (p.equals("/late")) send(x, 200, "<p>이동 중</p><script>fetch('/api/slow').then(()=>{location.href='/end'})</script>");
             else if (p.equals("/end")) send(x, 200, "<h1>도착</h1>");
+            else if (p.equals("/pic.svg")) { try { Thread.sleep(500); } catch (InterruptedException e) { return; } x.getResponseHeaders().set("content-type", "image/svg+xml"); send(x, 200, "<svg xmlns='http://www.w3.org/2000/svg' width='1280' height='200'><rect width='1280' height='200' fill='#f0f'/></svg>"); }
+            else if (p.equals("/below")) send(x, 200, "<style>body{margin:0}@keyframes f{from{opacity:0}to{opacity:1}}</style><div style='height:800px;background:#0a0;animation:f 60s'></div><div style='height:8000px'></div><img src=/pic.svg loading=lazy width=1280 height=200 style='display:block'>");
             else if (p.equals("/huge")) send(x, 200, "<style>body{margin:0}</style><div style='height:40000px;width:3000px;background:#0ff'></div>");
-            else send(x, 200, head + body + "<a href=/gone>g</a><a href=/late>l</a><a href=/huge>h</a><script>alert('안내')</script>");
+            else send(x, 200, head + body + "<a href=/gone>g</a><a href=/late>l</a><a href=/huge>h</a><a href=/below>b</a><script>alert('안내')</script>");
         });
         Cfg c = new Cfg(); c.target = "http://127.0.0.1:" + s.getAddress().getPort() + "/"; c.scope = List.of("127.0.0.1"); c.crawl.readOnly = true; c.crawl.dummyEmail = "a@b.c"; c.crawl.dummyEmails = List.of("a@b.c");
         c.out = java.nio.file.Files.createTempDirectory("shots"); c.DENIED = c.SUBMIT = c.CANCEL = c.EXIT = c.exemptRx = Util.rx("(?!)"); Guard.active = c;
         var role = new Cfg.Role(); role.name = "anon"; c.roles.add(role); Main.cfg = c;
         try (var b = new Util.Session(c)) {
             var sum = new Crawl(c, role, new ArrayList<>()).run(b.browser, List.of());
-            eq(new TreeMap<>(sum.screens), new TreeMap<>(Map.of("/", "screens/anon/root.png", "/end", "screens/anon/end.png", "/huge", "screens/anon/huge.png"))); eq(sum.notFound.contains("/gone"), true); eq(sum.shotAt.keySet(), sum.screens.keySet());
+            eq(new TreeMap<>(sum.screens), new TreeMap<>(Map.of("/", "screens/anon/root.png", "/end", "screens/anon/end.png", "/huge", "screens/anon/huge.png", "/below", "screens/anon/below.png"))); eq(sum.notFound.contains("/gone"), true); eq(sum.shotAt.keySet(), sum.screens.keySet());
             for (String f : sum.screens.values()) { // 원본마다 작은 사진이 옆에 있다
                 byte[] h = java.nio.file.Files.readAllBytes(c.out.resolve(Crawl.thumbOf(f))); eq(h[0] == (byte) 0xff && h[1] == (byte) 0xd8, true);
                 var i = javax.imageio.ImageIO.read(c.out.resolve(Crawl.thumbOf(f)).toFile()); eq(i.getWidth() + "x" + i.getHeight(), "344x215");
@@ -249,12 +251,27 @@ public class SelfTest {
             eq(rgb(full, 900, 400), 0x00aa00); eq(rgb(full, 900, 2900), 0x0000ff); // 다 뜬 뒤, 누르기 전의 모습을 끝까지
             eq(near(rgb(th, 300, 5), 0x00aa00) && near(rgb(th, 300, 210), 0x00aa00), true);
             var huge = javax.imageio.ImageIO.read(c.out.resolve("screens/anon/huge.png").toFile()); eq(huge.getWidth() + "x" + huge.getHeight(), "1280x" + Crawl.MAX_SHOT);
+            // 화면을 내려야 불러오는 그림과 천천히 나타나는 화면도 다 뜬 모습으로
+            var below = javax.imageio.ImageIO.read(c.out.resolve("screens/anon/below.png").toFile()); eq(below.getHeight(), 9000); eq(rgb(below, 600, 8900), 0xff00ff); eq(rgb(below, 600, 400), 0x00aa00);
             // 계속 바뀌는 화면은 상한까지만 기다린다
             var page = b.browser.newContext(Util.ctxOpts()).newPage(); page.navigate(c.target + "busy"); long t = System.currentTimeMillis(); eq(Util.still(page, 1500), false); eq(System.currentTimeMillis() - t < 3000, true);
             page.navigate(c.target + "end"); eq(Util.still(page, 3000), true);
         }
         eq(Crawl.thumbOf("screens/a.b/docs_{id}.png"), "screens/a.b/docs_{id}_thumb.jpg");
         Guard.active = null; s.stop(0);
+        // 없는 주소를 확인할 때 이미 연 첫 화면도, 5초 넘게 걸리는 응답까지 기다려 찍는다
+        var slow = srv(x -> {
+            String p = x.getRequestURI().getPath(); x.getResponseHeaders().add("content-type", "text/html; charset=utf-8");
+            if (p.equals("/api/slow")) try { Thread.sleep(7000); } catch (InterruptedException e) { return; }
+            if (p.contains("no-such")) send(x, 404, "<p>없음</p>"); else if (p.startsWith("/api")) send(x, 200, "{}");
+            else send(x, 200, "<style>body{margin:0}#t{height:800px;background:#888}</style><div id=t>불러오는 중</div><script>fetch('/api/slow').then(()=>{t.style.background='#0a0'})</script>");
+        });
+        c.target = "http://127.0.0.1:" + slow.getAddress().getPort() + "/"; c.out = java.nio.file.Files.createTempDirectory("shots"); Guard.active = c;
+        try (var b = new Util.Session(c)) {
+            new Crawl(c, role, new ArrayList<>()).run(b.browser, List.of());
+            eq(rgb(javax.imageio.ImageIO.read(c.out.resolve("screens/anon/root.png").toFile()), 900, 400), 0x00aa00);
+        }
+        Guard.active = null; slow.stop(0);
         System.out.println("ok 화면 사진과 작은 사진");
     }
 
