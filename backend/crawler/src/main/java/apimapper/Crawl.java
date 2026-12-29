@@ -542,7 +542,7 @@ class Crawl {
         queue.add(page.url()); queue.add(cfg.target);
         seedQueue.addAll(seeds);
         deferConsume = !role.disposable && !cfg.crawl.consumeKeywords.isEmpty();
-        blankScreen(); sum.blank = blank;
+        blankScreen(); sum.blank = blank; readied.clear(); // 여기서 연 첫 화면은 찍은 것이 아니다
         shellDoc = or(() -> squash(context.request().get(cfg.target).text()), null);
 
         while ((!queue.isEmpty() || !seedQueue.isEmpty() || refill()) && !outOfBudget()) {
@@ -606,6 +606,8 @@ class Crawl {
     }
     /** 화면을 연 뒤 찍을 때까지 기다리는 시간의 상한 */
     static final int READY_MS = 10000;
+    /** 찍기 직전에 아래쪽 그림을 기다리는 시간의 상한 */
+    private static final int LAZY_MS = 3000;
     private final Set<String> readied = new HashSet<>();
     /** 화면이 뜨기를 기다린다. 아직 찍지 않은 화면이면 다 뜰 때까지 더 기다린다. 그 뒤에 도착 주소를 읽어야 늦게 넘어가는 화면도 맞게 적는다 */
     private void ready() {
@@ -640,7 +642,7 @@ class Crawl {
                 Object ss = or(() -> again.page().evaluate("() => ({ ...sessionStorage })"), Map.of()); // 탭마다 따로인 저장소는 옮겨 준다
                 ok(() -> again.page().close());
                 ok(() -> page.evaluate("(o) => { for (const [k, v] of Object.entries(o)) sessionStorage.setItem(k, v); }", ss));
-                load(url, 30000); ready(); dismissGreeting();
+                readied.clear(); load(url, 30000); ready(); dismissGreeting(); // 앞에서 기다린 것은 로그인 화면이다
             }
         }
     }
@@ -942,8 +944,10 @@ class Crawl {
             try { Files.createDirectories(dir); } catch (Exception e) { throw new RuntimeException(e); }
             String name = fileFor(dir, key, base.isEmpty() ? "root" : base);
             Path png = dir.resolve(name + ".png"), thumb = dir.resolve(thumbOf(name + ".png"));
+            // 화면을 내려야 불러오는 그림을 바로 불러오게 한다. 직접 내리면 끝없이 늘어나는 목록이 있다
+            if (or(() -> ((Number) page.evaluate("() => { const l = [...document.images].filter((i) => i.loading === 'lazy'); l.forEach((i) => { i.loading = 'eager'; }); return l.length; }")).intValue(), 0) > 0) still(page, LAZY_MS);
             int h = or(() -> ((Number) page.evaluate("() => Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0)")).intValue(), VIEW_H);
-            page.screenshot(new Page.ScreenshotOptions().setPath(png).setType(ScreenshotType.PNG).setFullPage(true).setClip(0, 0, VIEW_W, Math.max(VIEW_H, Math.min(h, MAX_SHOT))));
+            page.screenshot(new Page.ScreenshotOptions().setPath(png).setType(ScreenshotType.PNG).setAnimations(ScreenshotAnimations.DISABLED).setFullPage(true).setClip(0, 0, VIEW_W, Math.max(VIEW_H, Math.min(h, MAX_SHOT))));
             screens.put(key, "screens/" + role + "/" + png.getFileName());
             try { Files.deleteIfExists(thumb); shrink(png, thumb); } // 다시 찍을 때 앞의 작은 사진이 남지 않게 먼저 지운다
             catch (Exception | LinkageError e) { log("[crawl:" + role + "] 작은 사진을 만들지 못해 원본만 남김: " + key + " (" + e + ")"); }
