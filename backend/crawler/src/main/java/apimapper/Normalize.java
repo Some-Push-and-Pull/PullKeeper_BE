@@ -54,9 +54,11 @@ final class Normalize {
         Set<String> known = new HashSet<>();
         inv.stream().filter(e -> e.method.equals("GET")).forEach(e -> known.add(e.template)); // GET 으로 본 적 없으면 GET 존재 확인을 한다
         Map<String, Candidate> out = new LinkedHashMap<>();
-        if (prefix.isEmpty()) return new ArrayList<>();
+        // 공개 문서의 주소는 API 인 것이 분명해 접두사와 비교하지 않는다
+        for (PathCand c : d.candidates) if (c.kind.equals("api-doc")) add(out, known, c.path.replaceAll("\\{[^}]*\\}", "{id}"), "api-doc");
+        if (prefix.isEmpty()) return new ArrayList<>(out.values());
         for (PathCand c : d.candidates) {
-            if (c.kind.equals("route")) continue;
+            if (c.kind.equals("route") || c.kind.equals("api-doc")) continue;
             if (c.path.startsWith(prefix + "/")) add(out, known, c.path, "js-bundle");
             else if (!c.path.startsWith(prefix)) add(out, known, prefix + c.path, "js-bundle(+prefix)");
         }
@@ -72,7 +74,7 @@ final class Normalize {
     static List<String> routeSeeds(Discovered d, Katana k, Cfg cfg, String prefix) {
         Set<String> s = new LinkedHashSet<>();
         for (PathCand c : d.candidates) {
-            if (!prefix.isEmpty() && c.path.startsWith(prefix) || c.path.matches(".*[{:$].*") || c.path.split("/").length > 4) continue;
+            if (c.kind.equals("api-doc") || !prefix.isEmpty() && c.path.startsWith(prefix) || c.path.matches(".*[{:$].*") || c.path.split("/").length > 4) continue;
             s.add(U.of(c.path, cfg.target).href());
         }
         for (String u : k.urls) if (prefix.isEmpty() || !U.of(u).pathname.startsWith(prefix)) s.add(u);
