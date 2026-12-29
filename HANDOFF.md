@@ -215,6 +215,7 @@ java -cp crawler/target/crawler.jar com.microsoft.playwright.CLI install chromiu
 - **다시 부른 요청과 응답:** `04-replay.json`의 `results[].roles`에 `url`, `reqHeaders`, `postData`, `resHeaders`, `resBody`를 적는다. 토큰과 쿠키는 자르지 않는다. 앞 18자로 자르는 것은 `inventory.json`의 헤더뿐이다. `bodySample`은 뺐다.
 - **로그인 요청:** `action`이 `login`이고 `page`는 로그인 화면이다.
 - **주소를 짐작해 찾은 API:** `inventory.json`에 `probed: true`로 들어간다. 요청과 응답은 `04-probe-exchanges.json`에 있지만 화면이 부른 것이 아니라 `pages`는 비어 있다. 있는 것으로 확인되면 역할별 404와 500번대 응답도 남긴다. 401이나 500번대만 오면 있는지 알 수 없어 `04-replay.json`의 `probes`에 `exists: false`, `inconclusive: true`로 적는다. 그 전에 다른 번호를 넣은 주소도 불러 본다.
+- **기록 상태:** `inventory.json`의 API마다 `recordState`를 적는다. 응답까지 있으면 `FULL`, 막아서 요청만 있으면 `REQUEST_ONLY`다. 자바스크립트 파일이나 katana에서 주소만 찾은 것은 `04-replay.json`의 `probes`에 `ADDRESS_ONLY`로 적고, 막아서 부르지 않았으면 `blockReason`도 적는다. 404인 주소와 사전으로 만들었는데 막힌 주소에는 적지 않는다. 열려다 막은 화면(`/account/withdraw` 등)은 `03-exchanges.json`에만 남고 API로 세지 않는다.
 - **범위 밖:** 호스트 이름이 같으면 포트가 달라도 안이다. 같은 도메인의 다른 주소는 API만 보낸다. 나머지는 막고 `blockedHosts`와 결과 폴더의 `blocked-requests.json`에 남긴다. 글꼴, 스타일, 스크립트, 그림 파일은 막지 않는다.
 - **기술 스택:** `01-fingerprint.json`의 `techStack`에 이름과 근거, `versionLeaks`에 버전이 보이는 헤더, `errorPage`에 오류 페이지 응답을 적는다. 오류 페이지는 `/api/pullkeeper-not-found`를 1번 불러서 본다. 규칙은 `TechStack.java`에 있다. DB의 `tech_stack_json`에는 아직 저장하지 않는다.
 - **비밀번호:** 파일에 쓰기 직전에 `[가림:비밀번호:길이]`로 바꾼다 (`Mask.java`). 토큰과 쿠키는 그대로 둔다.
@@ -224,6 +225,7 @@ java -cp crawler/target/crawler.jar com.microsoft.playwright.CLI install chromiu
 
 - 전체 실행 모드는 원래 있던 데이터를 지우지 않지만 고칠 수는 있다. PushMe에서 문서와 일정 제목, 계정의 직급이 바뀌었다. 관리자가 초기화 요청을 승인하는 버튼도 눌러서 등록한 계정의 비밀번호가 바뀌었다. 고객 웹에서 전체 실행 모드를 쓰기 전에 막아야 한다.
 - 열 수 없는 글로만 들어가 본 화면은 다른 글에서는 열리더라도 `notFound`에 들어갈 수 있다. PushMe의 문서 비교 화면에서 두 계정이 그랬다.
+- 주소가 `.png`, `.jpg` 같은 파일 이름으로 끝나면 저장, 수정, 삭제 요청도 검사하지 않고 보낸다. 안전 모드에서도 같다. 전체 실행 모드의 실시간 통신(`transport=polling`) 저장 요청은 막지 않는다.
 - 화면이 fetch로 부른 주소를 서버가 제외 범위로 다시 보내면 그 두 번째 요청은 검사하지 못한다. 화면 이동은 한 번씩 검사한다.
 - 제외 범위를 적지 않은 전체 실행 모드에서는 웹소켓을 검사하지 않는다. 안전 모드에서는 웹소켓을 서버로 잇지 않는다.
 - 비밀번호가 8자보다 짧거나 글자나 숫자로만 되어 있으면 다른 낱말과 구분할 수 없어, 요청과 응답 안에 홀로 쓰인 자리만 가린다.
