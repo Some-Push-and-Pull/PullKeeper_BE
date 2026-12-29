@@ -307,6 +307,59 @@ public class SelfTest {
         System.out.println("ok 401 이나 500 이 먼저 와도 다른 주소로 확인");
     }
 
+    /** 여러 방법으로 요청을 보내 보고 서버에 닿은 것과 막은 기록을 본다 (T40) */
+    static void safe(boolean readOnly) throws Exception {
+        List<String> calls = Collections.synchronizedList(new ArrayList<>());
+        var s = srv(x -> {
+            String p = x.getRequestURI().getPath(); calls.add(x.getRequestMethod() + " " + p); x.getRequestBody().readAllBytes();
+            x.getResponseHeaders().add("content-type", p.startsWith("/api") ? "application/json" : "text/html");
+            if (p.equals("/go")) { x.getResponseHeaders().add("location", "/ex/redirect"); send(x, 302, ""); return; }
+            send(x, p.equals("/api/half") ? 401 : p.startsWith("/api/zz") || p.startsWith("/api/none") ? 404 : 200, p.startsWith("/api") ? "{}" : "<h1>x</h1><iframe name=f></iframe>");
+        });
+        Cfg c = new Cfg(); c.target = "http://127.0.0.1:" + s.getAddress().getPort() + "/"; c.scope = List.of("127.0.0.1"); c.excluded = Guard.rules(List.of("/ex/*", "/api/ex/*")); c.crawl.readOnly = readOnly; c.replay.tamperHeaders = false; c.discover.dictionaryProbe = false; c.exemptRx = Util.rx("login"); Guard.active = c;
+        c.out = java.nio.file.Files.createTempDirectory("safe"); var r = new Cfg.Role(); r.name = "admin"; r.username = "u1"; r.level = 1; c.roles.add(r); List<Model.Exchange> sink = new ArrayList<>();
+        try (var b = new Util.Session(c)) {
+            Crawl k = new Crawl(c, r, sink); k.context = b.browser.newContext(Util.ctxOpts()); var w = Util.scopeGuard(k.context, c); w.role = r; w.onBlocked = k::hold; w.onRedirect = k::holdRedirect;
+            Page p = k.page = k.context.newPage(); p.navigate(c.target);
+            // 원래 있던 것의 삭제, 결제, 비밀번호 변경은 두 모드 모두 막는다
+            p.evaluate("""
+                async () => { const f = (u, m, b) => fetch(u, { method: m, body: b }).catch(() => 0);
+                  await f('/api/posts/5', 'DELETE'); await f('/api/payments', 'POST', 'pay=1'); await f('/api/users/me/password', 'PUT', 'pw=1'); await f('/api/posts/5/delete', 'GET');
+                  await f('/api/ex/a', 'GET'); await f('/api/ex/b', 'POST', 'b=1'); await f('/ex/a.png', 'GET');
+                  await f('/api/posts', 'POST', '{"a":1}'); await f('/api/posts/5', 'PUT', 'put=1'); await f('/api/posts/5', 'PATCH', 'patch=1');
+                  const d = new FormData(); d.append('t', 'multi'); d.append('f', new Blob(['file']), 'a.txt'); await f('/api/upload', 'POST', d);
+                  await new Promise(z => { const x = new XMLHttpRequest(); x.onloadend = z; x.open('POST', '/api/xhr'); x.send('xhr=1'); });
+                  navigator.sendBeacon('/api/beacon', 'beacon=1');
+                  const g = document.createElement('form'); g.method = 'post'; g.action = '/form'; g.target = 'f'; g.innerHTML = '<input name=t value=form>'; document.body.append(g); g.submit();
+                  await f('/api/auth/refresh', 'POST', 'r=1');
+                }""");
+            p.waitForTimeout(500); w.login = true; p.evaluate("() => fetch('/api/auth/login', { method: 'POST', body: 'u1' })"); w.login = false;
+            for (String u : List.of("ex/page", "go", "account/withdraw")) { Util.open(p, c.target + u); p.waitForTimeout(200); }
+        }
+        List<String> writes = calls.stream().filter(x -> !x.startsWith("GET ")).sorted().toList(), always = List.of("POST /api/auth/login", "POST /api/auth/refresh");
+        eq(writes, readOnly ? always : java.util.stream.Stream.concat(always.stream(), java.util.stream.Stream.of("PATCH /api/posts/5", "POST /api/beacon", "POST /api/posts", "POST /api/upload", "POST /api/xhr", "POST /form", "PUT /api/posts/5")).sorted().toList());
+        eq(calls.stream().anyMatch(x -> x.contains("/ex/") || x.contains("/delete") || x.contains("withdraw")), false);
+        // 막은 요청마다 메서드, 주소, 이유가 있고, 본문을 보내려 했으면 본문도 있다
+        Map<String, String> held = new TreeMap<>(); for (var x : sink) { eq(x.held, true); eq(x.status, 0); held.put(x.method + " " + U.of(x.url).pathname, x.blockReason + (x.postData == null ? "" : " 본문")); }
+        Map<String, String> want = new TreeMap<>(Map.of("DELETE /api/posts/5", "DANGEROUS", "POST /api/payments", "DANGEROUS 본문", "PUT /api/users/me/password", "DANGEROUS 본문", "GET /api/posts/5/delete", "DANGEROUS", "GET /account/withdraw", "DANGEROUS",
+                "GET /api/ex/a", "EXCLUDED", "POST /api/ex/b", "EXCLUDED 본문", "GET /ex/page", "EXCLUDED", "GET /ex/redirect", "EXCLUDED"));
+        if (readOnly) for (String u : List.of("POST /api/posts", "PUT /api/posts/5", "PATCH /api/posts/5", "POST /api/upload", "POST /api/xhr", "POST /api/beacon", "POST /form")) want.put(u, "SAFE_MODE 본문");
+        eq(held, want);
+
+        // API 목록: 막힌 화면 이동은 빼고, 막기만 한 것은 REQUEST_ONLY
+        var got = new Model.Exchange(); got.role = "admin"; got.page = "/"; got.action = "load"; got.method = "GET"; got.url = c.target + "api/posts"; got.status = 200; got.resBody = "{}"; sink.add(got);
+        var inv = Normalize.buildInventory(Main.used(sink)); Map<String, String> st = new TreeMap<>(); inv.forEach(e -> st.put(e.key, e.recordState));
+        eq(st.get("GET /api/posts"), "FULL"); eq(st.get("DELETE /api/posts/{id}"), "REQUEST_ONLY"); eq(st.keySet().stream().anyMatch(x -> x.startsWith("GET /ex") || x.contains("withdraw")), false); eq(st.values().stream().filter("FULL"::equals).count(), 1L);
+        // 다시 부르기와 탐침도 막은 곳으로 보내지 않고, 부르지 않은 후보는 주소와 이유를 남긴다
+        List<Model.Candidate> cs = new ArrayList<>(); for (String u : List.of("/api/ex/deep", "/api/reports/purge", "/api/payments", "/api/half", "/api/none", "/api/open")) { var x = new Model.Candidate(); x.template = u; x.source = "js-bundle"; cs.add(x); }
+        var dict = new Model.Candidate(); dict.template = "/api/ex/dict"; dict.source = "dictionary(child)"; dict.dictionary = true; cs.add(dict);
+        int before = calls.size(); var rp = new Replay(c, c.roles, Map.of()).run(inv, cs); Map<String, String> ps = new TreeMap<>(); rp.probes.forEach(x -> ps.put(x.template, x.recordState + " " + x.blockReason + " " + x.exists));
+        eq(ps, new TreeMap<>(Map.of("/api/ex/deep", "ADDRESS_ONLY EXCLUDED false", "/api/reports/purge", "ADDRESS_ONLY DANGEROUS false", "/api/half", "ADDRESS_ONLY null false", "/api/none", "null null false", "/api/open", "null null true", "/api/payments", "null null true")));
+        eq(calls.subList(before, calls.size()).stream().anyMatch(x -> !x.startsWith("GET ") || x.contains("/ex/") || x.contains("purge")), false);
+        Guard.active = null; s.stop(0);
+        System.out.println("ok " + (readOnly ? "안전 모드" : "전체 실행 모드") + "에서 막은 요청과 기록 상태");
+    }
+
     public static void main(String[] a) throws Exception {
         eq(sim(List.of("보낸 쪽지함", "사원2 8분 전 자동 입력 본문", "팀장1 8분 전 회의 안내"), "사원2 방금 자동 입력 본문", false), "사원2 8분 전 자동 입력 본문");
         eq(sim(List.of("개발팀 삭제", "apimapper-test (수정) 수정", "apimapper-test (수정) 삭제"), "apimapper-test 삭제", true), "apimapper-test (수정) 삭제");
@@ -321,7 +374,7 @@ public class SelfTest {
         mask();
         stack();
         access(); shots();
-        replay(); screens("/login"); screens("/signin");
+        replay(); safe(true); safe(false); screens("/login"); screens("/signin");
 
         AtomicInteger hits = new AtomicInteger();
         var out = srv(x -> { hits.incrementAndGet(); send(x, 200, "outside"); });
