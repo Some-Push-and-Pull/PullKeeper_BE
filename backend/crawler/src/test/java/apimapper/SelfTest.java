@@ -314,6 +314,8 @@ public class SelfTest {
         var s = srv(x -> {
             String p = x.getRequestURI().getPath(); calls.add(x.getRequestMethod() + " " + p); x.getRequestBody().readAllBytes();
             x.getResponseHeaders().add("content-type", p.startsWith("/api") ? "application/json" : "text/html");
+            String hop = Map.of("/api/hop", "/api/ex/hop", "/api/hop2", "/api/hop", "/api/ok", "/api/ok2", "/api/bye", "/account/logout", "/api/keep", "/api/ex/keep").get(p);
+            if (hop != null) { x.getResponseHeaders().add("location", hop); send(x, p.equals("/api/keep") ? 307 : 302, ""); return; }
             if (p.equals("/go")) { x.getResponseHeaders().add("location", "/ex/redirect"); send(x, 302, ""); return; }
             send(x, p.equals("/api/half") ? 401 : p.startsWith("/api/zz") || p.startsWith("/api/none") ? 404 : 200, p.startsWith("/api") ? "{}" : "<h1>x</h1><iframe name=f></iframe>");
         });
@@ -333,18 +335,25 @@ public class SelfTest {
                   navigator.sendBeacon('/api/beacon', 'beacon=1');
                   const g = document.createElement('form'); g.method = 'post'; g.action = '/form'; g.target = 'f'; g.innerHTML = '<input name=t value=form>'; document.body.append(g); g.submit();
                   await f('/api/auth/refresh', 'POST', 'r=1');
+                  // 그림 파일처럼 끝나는 주소로 나가는 저장과 삭제
+                  await f('/api/files/photo.png', 'POST', 'png=1'); await f('/api/files/5.jpg', 'DELETE'); await f('/img/logo.png', 'GET');
+                  // 서버가 막을 곳으로 옮기는 요청. 허용한 곳으로 옮기는 것은 그대로 된다
+                  window.hop = []; for (const u of ['/api/hop', '/api/hop2', '/api/bye', '/api/ok']) { const z = await fetch(u); window.hop.push(z.status + ' ' + new URL(z.url).pathname); }
+                  await f('/api/keep', 'POST', 'keep=1');
                 }""");
+            eq(p.evaluate("() => window.hop"), List.of("302 /api/hop", "302 /api/hop2", "302 /api/bye", "200 /api/ok2"));
             p.waitForTimeout(500); w.login = true; p.evaluate("() => fetch('/api/auth/login', { method: 'POST', body: 'u1' })"); w.login = false;
             for (String u : List.of("ex/page", "go", "account/withdraw")) { Util.open(p, c.target + u); p.waitForTimeout(200); }
         }
         List<String> writes = calls.stream().filter(x -> !x.startsWith("GET ")).sorted().toList(), always = List.of("POST /api/auth/login", "POST /api/auth/refresh");
-        eq(writes, readOnly ? always : java.util.stream.Stream.concat(always.stream(), java.util.stream.Stream.of("PATCH /api/posts/5", "POST /api/beacon", "POST /api/posts", "POST /api/upload", "POST /api/xhr", "POST /form", "PUT /api/posts/5")).sorted().toList());
-        eq(calls.stream().anyMatch(x -> x.contains("/ex/") || x.contains("/delete") || x.contains("withdraw")), false);
+        eq(writes, readOnly ? always : java.util.stream.Stream.concat(always.stream(), java.util.stream.Stream.of("PATCH /api/posts/5", "POST /api/beacon", "POST /api/files/photo.png", "POST /api/keep", "POST /api/posts", "POST /api/upload", "POST /api/xhr", "POST /form", "PUT /api/posts/5")).sorted().toList());
+        eq(calls.stream().anyMatch(x -> x.contains("/ex/") || x.contains("/delete") || x.contains("withdraw") || x.contains("logout")), false); eq(calls.contains("GET /img/logo.png") && calls.contains("GET /api/ok2"), true);
         // 막은 요청마다 메서드, 주소, 이유가 있고, 본문을 보내려 했으면 본문도 있다
         Map<String, String> held = new TreeMap<>(); for (var x : sink) { eq(x.held, true); eq(x.status, 0); held.put(x.method + " " + U.of(x.url).pathname, x.blockReason + (x.postData == null ? "" : " 본문")); }
         Map<String, String> want = new TreeMap<>(Map.of("DELETE /api/posts/5", "DANGEROUS", "POST /api/payments", "DANGEROUS 본문", "PUT /api/users/me/password", "DANGEROUS 본문", "GET /api/posts/5/delete", "DANGEROUS", "GET /account/withdraw", "DANGEROUS",
                 "GET /api/ex/a", "EXCLUDED", "POST /api/ex/b", "EXCLUDED 본문", "GET /ex/page", "EXCLUDED", "GET /ex/redirect", "EXCLUDED"));
-        if (readOnly) for (String u : List.of("POST /api/posts", "PUT /api/posts/5", "PATCH /api/posts/5", "POST /api/upload", "POST /api/xhr", "POST /api/beacon", "POST /form")) want.put(u, "SAFE_MODE 본문");
+        want.put("DELETE /api/files/5.jpg", "DANGEROUS"); want.put("GET /api/ex/hop", "EXCLUDED");
+        if (readOnly) for (String u : List.of("POST /api/posts", "PUT /api/posts/5", "PATCH /api/posts/5", "POST /api/upload", "POST /api/xhr", "POST /api/beacon", "POST /form", "POST /api/files/photo.png", "POST /api/keep")) want.put(u, "SAFE_MODE 본문");
         eq(held, want);
 
         // API 목록: 막힌 화면 이동은 빼고, 막기만 한 것은 REQUEST_ONLY
