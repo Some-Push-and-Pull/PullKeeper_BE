@@ -33,7 +33,7 @@
 
 | 항목 | 내용 | 위치 |
 |---|---|---|
-| 테이블 | ERD v0.16의 23개. V1은 ERD v0.8이고 V2가 v0.16에 맞춘다. 바꿀 때는 새 파일 `V3__설명.sql`을 만든다 | `backend/app/src/main/resources/db/migration` |
+| 테이블 | ERD v0.16의 23개. V1은 ERD v0.8이고 V2가 v0.16에 맞추고 V3이 화면별 응답 코드를 더한다. 바꿀 때는 새 파일 `V4__설명.sql`을 만든다 | `backend/app/src/main/resources/db/migration` |
 | 엔티티 | 23개. 주인 모듈에 있고 다른 테이블은 번호(Long)로만 가리킨다 | 모듈마다 `entity` |
 | 비밀값 | `node scripts/init-env.mjs`가 만든다. `.env`는 올리지 않는다 | `.env.example`, `scripts` |
 | MySQL, Redis | Docker로 켠다. Redis에는 로그인 실패 횟수와 잠금, refresh token을 둔다. Redis가 꺼져 있으면 로그인이 안 된다 | `docker-compose.yml` |
@@ -55,10 +55,10 @@
 | 모듈 | 있는 것 | 만들 것 | 담당 |
 |---|---|---|---|
 | 로그인 `auth` | 회원 엔티티, `@CurrentUser`, 토큰 확인 필터, 회원가입, 로그인, 토큰 다시 받기, 로그아웃 API, 임시 회원 | AUTH-005~008, 로그인, 회원가입, 아이디와 비밀번호 찾기 화면 | 정세진(서버), 황지영(화면) |
-| 프로젝트 `project` | PROJ-001~003, 목록과 만들기 화면. 새 기능의 본보기로 넣었다 | 나머지 PROJ, 설정과 대시보드 화면 | 정세진(서버), 황지영(화면) |
+| 프로젝트 `project` | PROJ-001~004, 006, 007, 목록과 만들기 화면. 새 기능의 본보기로 넣었다 | 나머지 PROJ, 설정과 대시보드 화면 | 정세진(서버), 황지영(화면) |
 | 구조 파악 `crawl` | CRAWL-001~003, 대기열, 엔진 실행과 중단 | 구조 파악 화면 | 구본영(서버), 황지영(화면) |
 | 결과 저장 | 화면, API, 역할별 권한 저장 (`view/service/CrawlResultSaver`), 요청과 응답, 화면이 부른 API 저장 (`ExchangeSaver`) | 역할을 바꿔 다시 부른 응답(T93 뒤), 탐침의 요청과 응답(T47), 화면 진입 판정과 화면 이동(T12) | 이승혁 |
-| API 시각화 `view` | 엔티티 12개, 오류 코드, 화면 목록과 상세, 캡처 조회, 화면 이름 저장 API (VIEW-002, 004, 005, 006) | 나머지 VIEW API, 화면 지도, API 목록 | 이승혁(서버), 박한나(지도), 정현준(API 목록) |
+| API 시각화 `view` | 엔티티 12개, 오류 코드, 상단 요약, 화면 목록과 상세, 캡처 조회, 화면 이름 저장 API (VIEW-001, 002, 004, 005, 006) | 나머지 VIEW API, 화면 지도, API 목록 | 이승혁(서버), 박한나(지도), 정현준(API 목록) |
 | 수동 진단 `diagnosis` | 엔티티 2개, 빈 컨트롤러와 서비스 | DIAG-001~013 | 정세진(서버), 화면은 확인 필요 |
 | 자동 진단 `diagnosis` | 빈 컨트롤러와 서비스 | 기획과 테이블부터 | 미정 |
 | 증적 관리 `evidence` | 빈 컨트롤러와 서비스 | 기획과 테이블부터 | 미정 |
@@ -135,9 +135,9 @@ cd backend
 backend/app/src/main/java/com/pullkeeper/
   common/      공통 응답, 예외 처리, 암호화, 설정
   auth/        1장 로그인 (회원 엔티티, 회원가입, 로그인, 토큰 다시 받기, 로그아웃, 토큰 확인, 로그인한 회원 확인. 나머지 API는 담당이 만든다)
-  project/     2장 프로젝트 (PROJ-001~003 완성. 새 기능의 본보기)
+  project/     2장 프로젝트 (PROJ-001~004, 006, 007 완성. 새 기능의 본보기)
   crawl/       2.4장 구조 파악 실행 (CRAWL-001~003 완성. 화면은 없음. 결과 저장은 view에 있음)
-  view/        4장 화면과 API 보기 (엔티티와 오류 코드, 결과 저장, 화면 조회와 이름 저장 VIEW-002, 004, 005, 006)
+  view/        4장 화면과 API 보기 (엔티티와 오류 코드, 결과 저장, 상단 요약, 화면 조회와 이름 저장 VIEW-001, 002, 004, 005, 006)
   diagnosis/   5장 수동 진단, 자동 진단 (틀, 수동 진단 엔티티)
   evidence/    6장 증적 관리 (틀)
   report/      7장 보고서 생성 (틀)
@@ -153,7 +153,7 @@ backend/crawler/                               구조 파악 엔진 (따로 실�
 2. **엔티티는 주인 모듈에만 둔다.** 다른 모듈의 데이터는 그 모듈의 서비스로 받는다. 다른 테이블은 객체가 아니라 `Long projectId`처럼 번호로 가리킨다.
 3. **프로젝트 데이터를 쓰는 기능은 `ProjectAccess.requireOwned`부터 부른다.** 남의 프로젝트는 없는 것과 똑같이 404다.
 4. **오류는 `throw new BusinessException(...)` 하나로 낸다.** 코드와 문구는 자기 모듈의 `XxxErrorCode`에 추가한다. 응답 모양은 `GlobalExceptionHandler`가 맞춘다.
-5. **이미 합쳐진 SQL 파일은 고치지 않는다.** 테이블을 바꿀 때는 `V3__설명.sql`처럼 새 파일을 만들고 엔티티도 함께 고친다. 둘이 다르면 서버가 켜지지 않는다. 번호가 겹치지 않게 만들기 전에 팀에 알린다.
+5. **이미 합쳐진 SQL 파일은 고치지 않는다.** 테이블을 바꿀 때는 `V4__설명.sql`처럼 새 파일을 만들고 엔티티도 함께 고친다. 둘이 다르면 서버가 켜지지 않는다. 번호가 겹치지 않게 만들기 전에 팀에 알린다.
 
 #### 새 기능 만드는 순서
 
@@ -193,7 +193,7 @@ java -cp crawler/target/crawler.jar com.microsoft.playwright.CLI install chromiu
 
 **남은 일**
 
-1. 결과 저장: `view/service/CrawlResultSaver`가 화면, API, 역할별 권한을, `ExchangeSaver`가 요청과 응답, 화면이 부른 API를 저장한다. 본문은 결과 폴더의 `bodies`에 파일로 두고 DB에는 경로만 적는다. 화면 진입 판정과 화면 이동은 T12에서 더한다. 완료 표시와 마지막 성공 실행 바꾸기는 `CrawlRunRecorder.finish`가 함께 한다.
+1. 결과 저장: `view/service/CrawlResultSaver`가 화면, API, 역할별 권한을, `ExchangeSaver`가 요청과 응답, 화면이 부른 API와 응답 코드, 공통 요청 표시를 저장한다. 본문은 결과 폴더의 `bodies`에 파일로 두고 DB에는 경로만 적는다. 화면 진입 판정과 화면 이동은 T12에서 더한다. 완료 표시와 마지막 성공 실행 바꾸기는 `CrawlRunRecorder.finish`가 함께 한다.
 2. 구조 파악 화면: PullKeeper_FE의 `features/crawl/CrawlPage.tsx`.
 
 **보내도 되는 요청은 `crawler`의 `Guard.java` 한 곳에서 정한다.** 브라우저, 다시 부르기, 탐침이 모두 여기를 지난다. 막은 요청은 결과 파일에 `held: true`와 `blockReason`으로 남는다.

@@ -4,13 +4,11 @@ import com.pullkeeper.view.dto.ScreenListResponse.View;
 import com.pullkeeper.view.entity.AccessResult;
 import com.pullkeeper.view.entity.Endpoint;
 import com.pullkeeper.view.entity.EndpointRoleAccess;
-import com.pullkeeper.view.entity.Exchange;
 import com.pullkeeper.view.entity.ScreenEndpoint;
 import com.pullkeeper.view.entity.ScreenRoleView;
 import com.pullkeeper.view.entity.TriggerKind;
 import com.pullkeeper.view.repository.EndpointRepository;
 import com.pullkeeper.view.repository.EndpointRoleAccessRepository;
-import com.pullkeeper.view.repository.ExchangeRepository;
 import com.pullkeeper.view.repository.ScreenEndpointRepository;
 import com.pullkeeper.view.repository.ScreenRoleViewRepository;
 import java.util.Collection;
@@ -29,18 +27,10 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 class ScreenSummaries {
 
-	/** 화면을 열 때 나간 요청 하나의 결과. NOT_SENT는 막아서 보내지 않았거나 결과를 모르는 요청 */
-	private enum Outcome {
-		FAILED,
-		NOT_FAILED,
-		NOT_SENT
-	}
-
 	private final ScreenRoleViewRepository screenRoleViews;
 	private final ScreenEndpointRepository screenEndpoints;
 	private final EndpointRoleAccessRepository endpointRoleAccesses;
 	private final EndpointRepository endpoints;
-	private final ExchangeRepository exchanges;
 
 	/** row는 저장된 진입 결과, view는 응답에 넣을 값 */
 	record RoleView(ScreenRoleView row, View view) {
@@ -67,62 +57,33 @@ class ScreenSummaries {
 						Function.identity()));
 		Set<Long> commonIds = endpoints.findAllById(endpointIds).stream().filter(Endpoint::isCommon).map(Endpoint::getId)
 				.collect(Collectors.toSet());
-		// 화면을 열 때 나간 요청. 여러 화면에서 반복되는 공통 요청은 제외
-		Map<Long, List<ScreenEndpoint>> entries = links.entrySet().stream().collect(Collectors.toMap(Map.Entry::getKey,
-				e -> e.getValue().stream().filter(link -> link.getTriggerKind() == TriggerKind.ENTRY
-						&& !commonIds.contains(link.getEndpointId())).toList()));
-		Map<Long, Exchange> sent = exchanges.findAllById(entries.values().stream().flatMap(List::stream)
-				.map(ScreenEndpoint::getExchangeId).filter(Objects::nonNull).collect(Collectors.toSet())).stream()
-				.collect(Collectors.toMap(Exchange::getId, Function.identity()));
 		Map<Long, Summary> summaries = new HashMap<>();
 		for (Long screenId : screenIds) {
 			List<ScreenEndpoint> called = links.getOrDefault(screenId, List.of());
 			summaries.put(screenId, new Summary(called, rows.getOrDefault(screenId, List.of()).stream()
-					.map(row -> new RoleView(row, toView(row, called, accesses,
-							allFailed(entries.getOrDefault(screenId, List.of()), row.getTargetRoleId(), sent, accesses))))
-					.toList()));
+					.map(row -> new RoleView(row, toView(row, called, accesses, commonIds))).toList()));
 		}
 		return summaries;
 	}
 
 	private static View toView(ScreenRoleView row, List<ScreenEndpoint> called,
-			Map<EndpointRoleAccess.Key, EndpointRoleAccess> accesses, boolean allFailed) {
+			Map<EndpointRoleAccess.Key, EndpointRoleAccess> accesses, Set<Long> commonIds) {
 		Long roleId = row.getTargetRoleId();
 		long allowed = called.stream().map(ScreenEndpoint::getEndpointId).distinct()
 				.map(id -> accesses.get(new EndpointRoleAccess.Key(id, roleId)))
 				.filter(access -> access != null && access.getResult() == AccessResult.ALLOWED).count();
+		// 화면을 열 때 이 역할이 보낸 요청의 응답 코드. 공통 요청과 보내지 않은 요청은 제외
+		List<Integer> onEntry = called.stream()
+				.filter(link -> link.getTargetRoleId().equals(roleId) && link.getTriggerKind() == TriggerKind.ENTRY
+						&& !commonIds.contains(link.getEndpointId()))
+				.map(ScreenEndpoint::getStatusCode).filter(Objects::nonNull).toList();
+		boolean allFailed = !onEntry.isEmpty() && onEntry.stream().allMatch(ScreenSummaries::isFailed);
 		return new View(roleId, row.getAccess(), row.isEstimated(), row.getUnknownReason(), (int) allowed, allFailed,
 				row.getCaptureFileKey() != null);
 	}
 
-	/** 보낸 요청이 하나 이상이고 모두 실패했을 때만 true. 401과 403은 실패가 아니라 하나라도 있으면 false */
-	private static boolean allFailed(List<ScreenEndpoint> entries, Long roleId, Map<Long, Exchange> sent,
-			Map<EndpointRoleAccess.Key, EndpointRoleAccess> accesses) {
-		Set<Outcome> outcomes = entries.stream().filter(link -> link.getTargetRoleId().equals(roleId))
-				.map(link -> outcome(sent.get(link.getExchangeId()),
-						accesses.get(new EndpointRoleAccess.Key(link.getEndpointId(), roleId))))
-				.filter(outcome -> outcome != Outcome.NOT_SENT).collect(Collectors.toSet());
-		return outcomes.equals(Set.of(Outcome.FAILED));
-	}
-
-	/** 요청과 응답은 API와 역할마다 일부만 저장하므로, 저장한 요청이 없으면 그 역할의 권한 판정으로 대신함 */
-	private static Outcome outcome(Exchange exchange, EndpointRoleAccess access) {
-		if (exchange != null) {
-			if (exchange.getBlockReason() != null) {
-				return Outcome.NOT_SENT;
-			}
-			Integer status = exchange.getStatusCode();
-			return status == null || status >= 400 && status != 401 && status != 403 ? Outcome.FAILED : Outcome.NOT_FAILED;
-		}
-		if (access == null) {
-			return Outcome.NOT_SENT;
-		}
-		if (access.getUnknownReason() == null) {
-			return Outcome.NOT_FAILED;
-		}
-		return switch (access.getUnknownReason()) {
-			case BAD_VALUE, NOT_FOUND, SERVER_ERROR -> Outcome.FAILED;
-			case NOT_SENT, LOGIN_FAILED -> Outcome.NOT_SENT;
-		};
+	/** 400번대, 500번대와 응답 없음(0). 401과 403은 권한이 없는 것이라 실패로 세지 않음 */
+	private static boolean isFailed(int status) {
+		return status == 0 || status >= 400 && status != 401 && status != 403;
 	}
 }

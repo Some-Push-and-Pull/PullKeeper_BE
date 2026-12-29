@@ -7,6 +7,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 import com.pullkeeper.auth.entity.User;
@@ -18,6 +19,7 @@ import com.pullkeeper.project.ProjectErrorCode;
 import com.pullkeeper.project.dto.ProjectIdResponse;
 import com.pullkeeper.project.dto.ProjectListResponse;
 import com.pullkeeper.project.dto.ProjectResponse;
+import com.pullkeeper.project.dto.ProjectUpdateRequest;
 import com.pullkeeper.project.entity.RunMode;
 import com.pullkeeper.project.service.ProjectService;
 import java.nio.charset.StandardCharsets;
@@ -38,7 +40,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-/** 스프링 서버와 DB 없이 PROJ-001 ~ 003의 상태 코드와 응답 모양만 확인 */
+/** 스프링 서버와 DB 없이 PROJ-001 ~ 004의 상태 코드와 응답 모양만 확인 */
 class ProjectControllerTest {
 
 	private static final Long ME = 7L;
@@ -124,5 +126,25 @@ class ProjectControllerTest {
 		when(service.get(99L, ME)).thenThrow(new BusinessException(ProjectErrorCode.PROJECT_NOT_FOUND));
 		assertResponse(get("/projects/99"), 404,
 				"{\"error\":{\"code\":\"PROJECT_NOT_FOUND\",\"message\":\"프로젝트를 찾을 수 없습니다.\"}}");
+	}
+
+	private static RequestBuilder update(String body) {
+		return patch("/projects/10").contentType(MediaType.APPLICATION_JSON).content(body);
+	}
+
+	@Test
+	@DisplayName("PROJ-004: 보낸 칸만 서비스에 넘기고 200과 프로젝트 번호를 준다")
+	void updates() throws Exception {
+		when(service.update(10L, new ProjectUpdateRequest(null, null, List.of("/admin/backup"), null), ME))
+				.thenReturn(new ProjectIdResponse(10L));
+		assertResponse(update("{\"excludedPaths\":[\"/admin/backup\"]}"), 200, "{\"data\":{\"projectId\":10}}");
+	}
+
+	@Test
+	@DisplayName("PROJ-004: 이름이 비었으면 400이고 서비스를 부르지 않는다")
+	void rejectsBlankNameOnUpdate() throws Exception {
+		assertResponse(update("{\"name\":\" \"}"), 400,
+				"{\"error\":{\"code\":\"VALIDATION_ERROR\",\"message\":\"name: 프로젝트 이름을 입력하세요.\"}}");
+		verifyNoInteractions(service);
 	}
 }

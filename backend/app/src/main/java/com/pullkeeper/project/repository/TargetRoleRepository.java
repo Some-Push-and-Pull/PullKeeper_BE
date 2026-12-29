@@ -6,5 +6,8 @@ import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface TargetRoleRepository extends JpaRepository<TargetRole, Long> {
 
+	/** 숨긴 역할까지 모두 */
+	List<TargetRole> findByProjectId(Long projectId);
+
 	List<TargetRole> findByProjectIdAndHiddenAtIsNullOrderById(Long projectId);
 }

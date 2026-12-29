@@ -7,6 +7,7 @@ import com.pullkeeper.project.dto.ProjectCreateRequest;
 import com.pullkeeper.project.dto.ProjectIdResponse;
 import com.pullkeeper.project.dto.ProjectListResponse;
 import com.pullkeeper.project.dto.ProjectResponse;
+import com.pullkeeper.project.dto.ProjectUpdateRequest;
 import com.pullkeeper.project.entity.Project;
 import com.pullkeeper.project.entity.TargetAccount;
 import com.pullkeeper.project.entity.TargetRole;
@@ -17,11 +18,12 @@ import java.net.URI;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Stream;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** 프로젝트 만들기와 보기 (2.1.1, 2.1.2). 읽기만 하는 것이 기본이고, 저장하는 메서드에만 @Transactional을 붙인다 */
+/** 프로젝트 만들기, 보기, 고치기 (2.1.1 ~ 2.1.3). 읽기만 하는 것이 기본이고, 저장하는 메서드에만 @Transactional을 붙인다 */
 @Service
 @Transactional(readOnly = true)
 @RequiredArgsConstructor
@@ -39,7 +41,8 @@ public class ProjectService {
 	/** 프로젝트, 역할, 계정을 함께 저장한다. 하나라도 실패하면 아무것도 저장하지 않는다 */
 	@Transactional
 	public ProjectIdResponse create(ProjectCreateRequest request, Long userId) {
-		checkDuplicatedNames(request.roles());
+		requireUniqueNames(request.roles().stream().map(ProjectCreateRequest.Role::displayName),
+				request.roles().stream().flatMap(r -> r.accounts().stream()).map(ProjectCreateRequest.Account::alias));
 		Project project = projects.save(Project.builder()
 				.name(request.name().strip())
 				.targetBaseUrl(normalizeTargetUrl(request.targetBaseUrl()))
@@ -85,20 +88,31 @@ public class ProjectService {
 		return ProjectResponse.of(projectAccess.requireOwned(projectId, userId));
 	}
 
+	/** 보낸 칸만 바꿈. 실행은 시작할 때 복사한 설정을 쓰므로 이미 만든 실행은 그대로임 (2.1.3) */
+	@Transactional
+	public ProjectIdResponse update(Long projectId, ProjectUpdateRequest request, Long userId) {
+		Project project = projectAccess.requireOwned(projectId, userId);
+		project.change(
+				request.name() == null ? null : request.name().strip(),
+				request.targetBaseUrl() == null ? null : normalizeTargetUrl(request.targetBaseUrl()),
+				request.excludedPaths() == null ? null : normalizePaths(request.excludedPaths()),
+				request.defaultRunMode());
+		return new ProjectIdResponse(projectId);
+	}
+
 	/** 실행이 완료됐을 때만 부른다. 이 값이 있어야 API 시각화 탭이 열린다 (2.4.3) */
 	@Transactional
 	public void changeCurrentRun(Long projectId, Long crawlRunId) {
 		projects.findById(projectId).orElseThrow().completeCrawl(crawlRunId);
 	}
 
-	private static void checkDuplicatedNames(List<ProjectCreateRequest.Role> roles) {
-		Set<String> roleNames = new HashSet<>(Set.of(ANONYMOUS_NAME));
-		Set<String> aliases = new HashSet<>();
-		for (ProjectCreateRequest.Role role : roles) {
-			if (!roleNames.add(role.displayName().strip())
-					|| !role.accounts().stream().allMatch(a -> aliases.add(a.alias().strip()))) {
-				throw new BusinessException(ProjectErrorCode.DUPLICATED_NAME);
-			}
+	/** 비로그인은 모든 프로젝트에 있으므로 이미 쓴 이름으로 봄 (2.2.1) */
+	static void requireUniqueNames(Stream<String> roleNames, Stream<String> aliases) {
+		Set<String> usedNames = new HashSet<>(Set.of(ANONYMOUS_NAME));
+		Set<String> usedAliases = new HashSet<>();
+		if (!roleNames.allMatch(name -> usedNames.add(name.strip()))
+				|| !aliases.allMatch(alias -> usedAliases.add(alias.strip()))) {
+			throw new BusinessException(ProjectErrorCode.DUPLICATED_NAME);
 		}
 	}
 

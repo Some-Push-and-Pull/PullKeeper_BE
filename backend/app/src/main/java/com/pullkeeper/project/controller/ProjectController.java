@@ -7,6 +7,7 @@ import com.pullkeeper.project.dto.ProjectCreateRequest;
 import com.pullkeeper.project.dto.ProjectIdResponse;
 import com.pullkeeper.project.dto.ProjectListResponse;
 import com.pullkeeper.project.dto.ProjectResponse;
+import com.pullkeeper.project.dto.ProjectUpdateRequest;
 import com.pullkeeper.project.service.ProjectService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -14,6 +15,7 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -47,5 +49,12 @@ public class ProjectController {
 	@GetMapping("/{projectId}")
 	public ApiResponse<ProjectResponse> get(@CurrentUser User me, @PathVariable Long projectId) {
 		return ApiResponse.ok(projectService.get(projectId, me.getId()));
+	}
+
+	@Operation(summary = "PROJ-004 프로젝트 고치기")
+	@PatchMapping("/{projectId}")
+	public ApiResponse<ProjectIdResponse> update(@CurrentUser User me, @PathVariable Long projectId,
+			@Valid @RequestBody ProjectUpdateRequest request) {
+		return ApiResponse.ok(projectService.update(projectId, request, me.getId()));
 	}
 }
