@@ -108,7 +108,7 @@ public class SelfTest {
         return s;
     }
     static String cells(List<Model.Access> l, String t) { return String.join(",", l.stream().filter(a -> a.template.equals(t)).map(a -> a.role + "=" + a.access + (a.isEstimated ? "?" : "")).toList()); }
-    static void access() {
+    static void access() throws Exception {
         var O = ScreenAccess.Kind.OPEN; var N = ScreenAccess.Kind.MISSING; var D = ScreenAccess.Kind.DENIED; var L = ScreenAccess.Kind.LOGIN; var F = ScreenAccess.Kind.FAILED; var B = ScreenAccess.Kind.BLOCKED;
         var admin = seen("admin", look("/docs/1", O), look("/docs/2", O), look("/ops", O), look("/gone", N), look("/set?tab=pass", O), look("/leave", B));
         var staff = seen("staff", look("/docs/1", N), look("/docs/3", O), look("/ops", D), look("/gone", N), look("/half", N), look("/set", O));
@@ -124,24 +124,47 @@ public class SelfTest {
         eq(cells(rows, "/half"), ""); eq(rows.size() % 4, 0); eq(rows.stream().allMatch(x -> x.access.equals("UNKNOWN") == (x.reason != null)), true);
         eq(cells(ScreenAccess.rows(List.of("a", "b"), List.of(seen("a", look("/docs/1", O)), seen("b", look("/docs/1", N))), List.of()), "/docs/{id}"), "a=ENTERED,b=DENIED?");
         eq(cells(ScreenAccess.rows(List.of("a", "b"), List.of(seen("a", look("/x", L)), seen("b", look("/x", N))), List.of()), "/x"), "a=LOGIN_REDIRECT,b=UNKNOWN");
+        // 변수가 있는 화면은 다른 역할에서 열린 바로 그 주소가 404 일 때만 추정한다. 시간 초과면 알 수 없다
+        for (var k : List.of(F, N)) {
+            var r = ScreenAccess.rows(List.of("a", "b"), List.of(seen("a", look("/docs/1", O)), seen("b", look("/docs/9", N), look("/docs/1", k))), List.of()).get(1);
+            eq(r.access + " " + r.isEstimated + " " + r.reason + " " + r.url, k == F ? "UNKNOWN false 다른 역할에서 열린 주소를 확인하지 못함: 이유 http://h/docs/1" : "DENIED true null http://h/docs/1");
+        }
+        eq(cells(ScreenAccess.rows(List.of("a", "b"), List.of(seen("a", look("/docs/1", O)), seen("b", look("/docs/9", N))), List.of()), "/docs/{id}"), "a=ENTERED,b=UNKNOWN");
+        // 비로그인이 본 것이 다른 계정이 찾은 로그인 화면인지
+        Cfg lc = new Cfg(); lc.target = "http://h/"; Map<String, Integer> form = Map.of("이메일", 1, "비밀번호", 1, "로그인", 2), join = Map.of("이메일", 1, "비밀번호", 2, "가입", 2);
+        java.util.function.BiFunction<ScreenAccess.Look, Map<String, Integer>, ScreenAccess.Kind> as = (l, f) -> ScreenAccess.asLogin(l.withForm(f), lc).kind();
+        var moved = new ScreenAccess.Look("http://h/docs", ScreenAccess.Kind.MOVED, "다른 화면으로 넘어감", "/signin?next=a"); eq(as.apply(moved, null), ScreenAccess.Kind.MOVED);
+        lc.loginPages.add(new Cfg.LoginPage("http://h/signin", form));
+        eq(as.apply(moved, null), L); eq(as.apply(look("/docs", O), form), L); eq(as.apply(look("/docs", N), form), L);
+        eq(as.apply(look("/join", O), join), O); eq(as.apply(look("/docs", O), null), O); eq(as.apply(look("/signin", O), form), O); eq(as.apply(look("/docs", F), form), F);
+        // 거부 문구: 권한을 다루는 정상 화면은 거부가 아니다
+        var words = new ArrayList<String>(); Util.M.readTree(java.nio.file.Path.of("profiles/general.json").toFile()).path("deniedWords").forEach(w -> words.add(w.asText())); var denied = Cfg.wordsRegex(words);
+        for (String w : List.of("접근 권한 관리", "관리자만 이용할 수 있는 메뉴 목록")) eq(w + Util.has(denied, w), w + false);
+        for (String w : List.of("접근 권한이 없습니다", "관리자만 이용할 수 있는 화면입니다", "팀장만 접근할 수 있습니다")) eq(w + Util.has(denied, w), w + true);
         admin.screens.remove("/ops"); admin.notFound = List.of("/ops"); // 정리 단계에서 가짜 화면으로 본 것
         eq(cells(ScreenAccess.rows(List.of("admin"), List.of(admin), List.of()), "/ops"), "");
         var x1 = new Model.Exchange(); var x2 = new Model.Exchange(); x2.forced = true; eq(Main.used(List.of(x1, x2)), List.of(x1));
         System.out.println("ok 역할별 화면 진입 합치기");
     }
     /** 로그인이 있는 작은 웹. 관리자, 사원, 비로그인에게 다른 화면을 준다 */
-    static HttpServer site(List<String> calls) throws Exception {
+    static HttpServer site(List<String> calls, String login) throws Exception {
         return srv(x -> {
             String p = x.getRequestURI().getPath(), ck = String.valueOf(x.getRequestHeaders().getFirst("cookie")), who = ck.contains("token=admin") ? "admin" : ck.contains("token=staff") ? "staff" : "";
             calls.add(who + " " + x.getRequestMethod() + " " + p); x.getResponseHeaders().add("content-type", "text/html; charset=utf-8");
             String to = null; int st = 200; String b = "<main><h1>" + p + "</h1><p>" + who + " 화면 내용</p></main>";
-            if (p.equals("/login")) {
+            String form = "<form method=post action=" + login + "><input name=user><input type=password name=pw><button type=submit>로그인</button></form><script>fetch('/api/captcha')</script>";
+            if (p.startsWith("/api/")) b = "{}";
+            else if (p.equals(login)) {
                 if (x.getRequestMethod().equals("POST")) { String f = new String(x.getRequestBody().readAllBytes()); x.getResponseHeaders().add("set-cookie", "token=" + (f.contains("admin") ? "admin" : "staff") + "; Path=/"); to = "/"; }
                 else if (!who.isEmpty()) to = "/";
-                else b = "<form method=post><input name=user><input type=password name=pw><button type=submit>로그인</button></form>";
+                else b = form;
             } else if (p.startsWith("/none") || p.contains("no-such")) { st = 404; b = "<p>찾을 수 없음</p>"; }
-            else if (who.isEmpty()) to = "/login";
-            else if (p.equals("/") && who.equals("admin")) b = "<a href=/docs/1>1</a> <a href=/ops>o</a> <a href=/say>s</a> <a href=/big>b</a> <a href=/hop>h</a> <a href=/err>e</a> <a href=/none>n</a> <a href=/ex/1>x</a> <a href=/save>v</a>";
+            else if (p.equals("/join")) b = "<form><input name=user><input type=password name=pw><button>가입하기</button></form>";
+            else if (who.isEmpty() && p.equals("/ops") && login.equals("/signin")) b = form; // 주소는 그대로인데 로그인 폼만 보이는 화면
+            else if (who.isEmpty()) to = login;
+            else if (p.equals("/perm")) b = "<main><h1>접근 권한 관리</h1><p>" + who + "</p></main>";
+            else if (p.equals("/") && who.equals("staff")) b += "<script>fetch('/api/home')</script>";
+            else if (p.equals("/") && who.equals("admin")) b = "<a href=/docs/1>1</a> <a href=/ops>o</a> <a href=/say>s</a> <a href=/big>b</a> <a href=/hop>h</a> <a href=/err>e</a> <a href=/none>n</a> <a href=/ex/1>x</a> <a href=/save>v</a> <a href=/join>j</a> <a href=/perm>p</a>";
             else if (p.equals("/save")) b += "<script>fetch('/api/save',{method:'POST',body:'a'}).catch(()=>0)</script>";
             else if (who.equals("staff")) {
                 if (p.equals("/docs/1")) { st = 404; b = "<p>찾을 수 없음</p>"; }
@@ -154,10 +177,10 @@ public class SelfTest {
             if (to != null) { x.getResponseHeaders().add("location", to); send(x, 302, ""); } else send(x, st, b);
         });
     }
-    static void screens() throws Exception {
-        List<String> calls = Collections.synchronizedList(new ArrayList<>()); var s = site(calls);
+    static void screens(String login) throws Exception {
+        List<String> calls = Collections.synchronizedList(new ArrayList<>()); var s = site(calls, login);
         Cfg c = new Cfg(); c.target = "http://127.0.0.1:" + s.getAddress().getPort() + "/"; c.scope = List.of("127.0.0.1"); c.excluded = Guard.rules(List.of("/ex/*")); c.crawl.readOnly = true; c.crawl.dummyEmail = "a@b.c"; c.crawl.dummyEmails = List.of("a@b.c");
-        c.out = java.nio.file.Files.createTempDirectory("access"); c.DENIED = Cfg.wordsRegex(List.of("권한이 없")); c.SUBMIT = c.CANCEL = c.EXIT = Util.rx("(?!)"); c.exemptRx = Util.rx("login"); c.login.url = "/login"; Guard.active = c;
+        c.out = java.nio.file.Files.createTempDirectory("access"); c.DENIED = Cfg.wordsRegex(List.of("권한이 없", "만 이용할 수 있습니다")); c.SUBMIT = c.CANCEL = c.EXIT = Util.rx("(?!)"); c.exemptRx = Util.rx("login"); if (login.equals("/login")) c.login.url = login; Guard.active = c;
         for (String n : List.of("anon", "staff", "admin")) { var r = new Cfg.Role(); r.name = n; if (!n.equals("anon")) { r.username = n; r.password = "pw-" + n + "-123"; } c.roles.add(r); }
         Main.cfg = c; Main.exchanges = new ArrayList<>(); Main.crawls = new ArrayList<>();
         var js = c.roles.stream().map(r -> CompletableFuture.supplyAsync(() -> { try (var b = new Util.Session(c)) { return new Crawl(c, r, new ArrayList<>()).run(b.browser, List.of()); } })).toList();
@@ -165,8 +188,12 @@ public class SelfTest {
         Main.openRest(c.roles);
         List<Model.Access> rows = Util.readJson(c.out.resolve("screen-access.json"), new com.fasterxml.jackson.core.type.TypeReference<>() {}, List.of());
         String all = "anon=LOGIN_REDIRECT,staff=%s,admin=ENTERED";
-        for (String[] e : new String[][]{{"/docs/{id}", "DENIED?"}, {"/ops", "DENIED"}, {"/say", "DENIED"}, {"/big", "DENIED"}, {"/hop", "UNKNOWN"}, {"/err", "UNKNOWN"}, {"/save", "ENTERED"}}) eq(e[0] + " " + cells(rows, e[0]), e[0] + " " + all.formatted(e[1]));
-        eq(cells(rows, "/none"), ""); eq(cells(rows, "/login").startsWith("anon=ENTERED"), true); eq(rows.stream().anyMatch(r -> r.template.startsWith("/ex")), false);
+        for (String[] e : new String[][]{{"/docs/{id}", "DENIED?"}, {"/ops", "DENIED"}, {"/say", "DENIED"}, {"/big", "DENIED"}, {"/hop", "UNKNOWN"}, {"/err", "UNKNOWN"}, {"/save", "ENTERED"}, {"/perm", "ENTERED"}}) eq(e[0] + " " + cells(rows, e[0]), e[0] + " " + all.formatted(e[1]));
+        eq(cells(rows, "/none"), ""); eq(cells(rows, login).startsWith("anon=ENTERED"), true); eq(cells(rows, "/join"), "anon=ENTERED,staff=ENTERED,admin=ENTERED");
+        // 다른 화면으로 넘어가면, 넘어간 화면이 부른 API 는 그 화면의 것으로 적는다
+        java.util.function.BiFunction<String, String, Set<String>> on = (r, api) -> { Set<String> o = new TreeSet<>(); Main.exchanges.stream().filter(x -> x.role.equals(r) && x.page != null && x.url.endsWith(api)).forEach(x -> o.add(x.page)); return o; };
+        eq(on.apply("staff", "/api/home"), Set.of("/")); eq(on.apply("anon", "/api/captcha"), login.equals("/login") ? Set.of(login) : Set.of(login, "/ops"));
+        eq(rows.stream().anyMatch(r -> r.template.startsWith("/ex")), false);
         var ops = rows.stream().filter(r -> r.template.equals("/ops") && r.role.equals("staff")).findFirst().get();
         eq(ops.url, c.target + "ops"); eq(ops.blockedUrls, List.of("/ops")); eq(java.nio.file.Files.exists(c.out.resolve(ops.capture)), true); eq(ops.capturedAt.length(), 19);
         eq(rows.stream().filter(r -> r.template.equals("/hop") && r.role.equals("staff")).findFirst().get().redirectTo, "/");
@@ -176,7 +203,7 @@ public class SelfTest {
         eq(Util.M.readTree(c.out.resolve("status-404.json").toFile()).size(), 3);
         String crawls = java.nio.file.Files.readString(c.out.resolve("03-crawls.json")); eq(crawls.contains("looks") || crawls.contains("shotAt") || crawls.contains("blank"), false);
         Guard.active = null; s.stop(0);
-        System.out.println("ok 안 연 화면을 열어 진입 판정");
+        System.out.println("ok 안 연 화면을 열어 진입 판정 (로그인 " + login + ")");
     }
 
     public static void main(String[] a) throws Exception {
@@ -193,7 +220,7 @@ public class SelfTest {
         mask();
         stack();
         access();
-        screens();
+        screens("/login"); screens("/signin");
 
         AtomicInteger hits = new AtomicInteger();
         var out = srv(x -> { hits.incrementAndGet(); send(x, 200, "outside"); });
