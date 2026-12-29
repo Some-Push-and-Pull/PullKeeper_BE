@@ -116,6 +116,13 @@ public class SelfTest {
         eq(ApiDocs.read(c, "http://h/v2/api-docs", Util.parse("{\"swagger\":\"2.0\",\"basePath\":\"/v1/\",\"paths\":{\"/a\":{\"post\":{}}}}"), ps), 1); eq(ps, Set.of("/v1/a")); ps.clear();
         eq(ApiDocs.read(c, "http://h/openapi.json", Util.parse(doc.replace("\"/api\"", "\"https://other.test/api\"")), ps), 3); eq(ps, Set.of()); // 다른 호스트의 API 는 후보로 넘기지 않는다
 
+        // 문서나 자바스크립트에 적혀 있어도 /actuator 아래는 mappings 말고는 부르지 않는다
+        for (String p : List.of("/actuator/env", "/api/actuator/heapdump", "/Actuator/env/", "/actuator/{name}", "/manage/actuator/metrics/jvm", "/actuator/mappings2")) eq(p + ApiDocs.forbidden(p), p + true);
+        for (String p : List.of("/actuator", "/actuator/", "/actuator/mappings", "/api/actuator/mappings/", "/actuators/1")) eq(p + ApiDocs.forbidden(p), p + false);
+        eq(ApiDocs.read(c, "http://h/v3/api-docs", Util.parse("{\"openapi\":\"3\",\"paths\":{\"/actuator/env\":{\"get\":{}},\"/actuator/mappings\":{\"get\":{}},\"/a\":{\"get\":{}}}}"), ps), 3); eq(ps, Set.of("/actuator/mappings", "/a"));
+        var js = new Model.Discovered(); for (String[] k : new String[][]{{"/api/actuator/env", "unknown"}, {"/actuator/heapdump", "unknown"}, {"/actuator/env", "route"}, {"/api/ok", "unknown"}}) { var pc = new Model.PathCand(); pc.path = k[0]; pc.kind = k[1]; js.candidates.add(pc); }
+        eq(Normalize.unobserved(List.of(), js, new Model.Katana(), "/api").stream().map(x -> x.template).toList(), List.of("/api/ok")); var t0 = new Cfg(); t0.target = "http://h/"; eq(Normalize.routeSeeds(js, new Model.Katana(), t0, "/api"), List.of());
+
         // 식별한 백엔드의 주소부터 부르고, 막힌 actuator 주소는 목록에 없다
         var spring = new Model.Tech(); spring.kind = TechStack.BACKEND; spring.name = "Java/Spring"; var fast = new Model.Tech(); fast.kind = TechStack.BACKEND; fast.name = "FastAPI";
         eq(ApiDocs.order(List.of(spring)).subList(0, 2), List.of("/v3/api-docs", "/api/v3/api-docs")); eq(ApiDocs.order(List.of(spring)).get(10), "/graphql"); eq(ApiDocs.order(List.of(fast)).get(0), "/openapi.json");
@@ -123,10 +130,11 @@ public class SelfTest {
 
         // 모든 주소에 첫 화면을 주는 웹: 문서만 확보로 적고, 문서 요청은 20번까지, 제외 범위는 부르지 않는다
         List<String> calls = Collections.synchronizedList(new ArrayList<>());
-        var s = srv(x -> { String p = x.getRequestURI().getPath(); calls.add(x.getRequestMethod() + " " + p); boolean d = p.equals("/api/v3/api-docs"); x.getResponseHeaders().add("content-type", d ? "application/json" : "text/html"); send(x, 200, d ? doc : "<div id=\"root\"></div>"); });
+        var s = srv(x -> { String p = x.getRequestURI().getPath(); calls.add(x.getRequestMethod() + " " + p); boolean d = p.equals("/api/v3/api-docs"); boolean act = p.equals("/actuator"); x.getResponseHeaders().add("content-type", d || act ? "application/json" : "text/html"); send(x, 200, d ? doc : act ? "{\"_links\":{}}" : p.equals("/swagger-ui/index.html") ? "<title>Swagger UI</title>" : "<div id=\"root\"></div>"); });
         c.target = "http://127.0.0.1:" + s.getAddress().getPort() + "/"; c.scope = List.of("127.0.0.1"); c.excluded = Guard.rules(List.of("/api/actuator/*")); Guard.active = c;
         var f = Discover.fingerprint(c);
         eq(f.apiDocs.stream().filter(d -> d.result.equals(ApiDocs.FOUND)).map(d -> d.path + " " + d.endpointCount).toList(), List.of("/api/v3/api-docs 3")); eq(f.apiDocs.size(), 20);
+        eq(f.wellKnown.stream().map(w -> w.path).toList(), List.of("/api/v3/api-docs", "/swagger-ui/index.html", "/actuator")); // 로그인 없이 열린 주소는 문서가 아니어도 적고, 첫 화면은 적지 않는다
         eq(calls.size(), 2 + Discover.WELL_KNOWN.size() + 20); eq(calls.stream().allMatch(x -> x.startsWith("GET ")), true); eq(calls.stream().anyMatch(x -> x.contains("/api/actuator")), false);
         // 문서의 주소는 화면 후보가 아니라 API 후보로 넘어간다
         var disc = Discover.scanBundles(c, f); var none = new Model.Katana();
