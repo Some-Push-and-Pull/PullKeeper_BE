@@ -55,6 +55,7 @@ final class Auth {
         if (role.username == null || role.username.isEmpty()) return new Result(true, page, true, null, null);
         if (!findLogin(page, cfg)) { log("[auth:" + role.name + "] 로그인 폼을 찾지 못함"); return new Result(false, page, false, null, "login form not found"); }
         String loginUrl = page.url();
+        cfg.loginPages.add(new Cfg.LoginPage(loginUrl, Crawl.words(page)));
         Locator user = userField(page);
         if (user == null) return new Result(false, page, false, null, "username field not found");
         user.fill(role.username);
