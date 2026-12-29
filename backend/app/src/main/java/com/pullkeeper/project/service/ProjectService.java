@@ -18,6 +18,7 @@ import java.net.URI;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Stream;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -40,7 +41,8 @@ public class ProjectService {
 	/** 프로젝트, 역할, 계정을 함께 저장한다. 하나라도 실패하면 아무것도 저장하지 않는다 */
 	@Transactional
 	public ProjectIdResponse create(ProjectCreateRequest request, Long userId) {
-		checkDuplicatedNames(request.roles());
+		requireUniqueNames(request.roles().stream().map(ProjectCreateRequest.Role::displayName),
+				request.roles().stream().flatMap(r -> r.accounts().stream()).map(ProjectCreateRequest.Account::alias));
 		Project project = projects.save(Project.builder()
 				.name(request.name().strip())
 				.targetBaseUrl(normalizeTargetUrl(request.targetBaseUrl()))
@@ -104,14 +106,13 @@ public class ProjectService {
 		projects.findById(projectId).orElseThrow().completeCrawl(crawlRunId);
 	}
 
-	private static void checkDuplicatedNames(List<ProjectCreateRequest.Role> roles) {
-		Set<String> roleNames = new HashSet<>(Set.of(ANONYMOUS_NAME));
-		Set<String> aliases = new HashSet<>();
-		for (ProjectCreateRequest.Role role : roles) {
-			if (!roleNames.add(role.displayName().strip())
-					|| !role.accounts().stream().allMatch(a -> aliases.add(a.alias().strip()))) {
-				throw new BusinessException(ProjectErrorCode.DUPLICATED_NAME);
-			}
+	/** 비로그인은 모든 프로젝트에 있으므로 이미 쓴 이름으로 봄 (2.2.1) */
+	static void requireUniqueNames(Stream<String> roleNames, Stream<String> aliases) {
+		Set<String> usedNames = new HashSet<>(Set.of(ANONYMOUS_NAME));
+		Set<String> usedAliases = new HashSet<>();
+		if (!roleNames.allMatch(name -> usedNames.add(name.strip()))
+				|| !aliases.allMatch(alias -> usedAliases.add(alias.strip()))) {
+			throw new BusinessException(ProjectErrorCode.DUPLICATED_NAME);
 		}
 	}
 
