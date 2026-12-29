@@ -49,4 +49,14 @@ public class TargetRole {
 	/** 숨김 일시 */
 	@Column(secondPrecision = 0)
 	private LocalDateTime hiddenAt;
+
+	/** 역할 키는 이름과 순서가 바뀌어도 그대로 둠 */
+	public void change(String displayName, int rankLevel) {
+		this.displayName = displayName;
+		this.rankLevel = rankLevel;
+	}
+
+	public void hide() {
+		hiddenAt = LocalDateTime.now();
+	}
 }

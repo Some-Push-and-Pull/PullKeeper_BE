@@ -12,6 +12,8 @@ import org.springframework.data.jpa.repository.Query;
 
 public interface CrawlRunRepository extends JpaRepository<CrawlRun, Long> {
 
+	List<CrawlRun> findByProjectId(Long projectId);
+
 	boolean existsByProjectIdAndStatusIn(Long projectId, Collection<CrawlRunStatus> statuses);
 
 	record RunWithTotals(CrawlRun run, long screenTotal, long endpointTotal) {
