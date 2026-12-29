@@ -85,20 +85,32 @@ class ExchangeSaver {
 		}
 	}
 
-	/** screenIds는 경로 틀, endpointIds는 "GET /api/documents/{id}" 모양의 키로 찾는 번호 */
-	void save(Path dir, EngineResult result, RunRoles roles, Set<String> failedNames, Map<String, Long> screenIds,
+	/**
+	 * screenIds는 경로 틀, endpointIds는 "GET /api/documents/{id}" 모양의 키로 찾는 번호.
+	 * 저장한 요청을 돌려줘 역할별 권한의 근거로 이음
+	 */
+	List<Exchange> save(Path dir, EngineResult result, RunRoles roles, Set<String> failedNames, Map<String, Long> screenIds,
 			Map<String, Long> endpointIds) {
-		Map<EngineResult.Call, Long> savedIds = saveExchanges(dir, result, roles, failedNames, endpointIds);
+		List<EngineResult.Call> picked = new ArrayList<>();
+		List<Exchange> rows = new ArrayList<>();
+		addCrawled(dir, result, roles, failedNames, endpointIds, picked, rows);
+		addProbes(dir, result, roles, failedNames, endpointIds, rows);
+		addReplays(dir, result, roles, failedNames, endpointIds, rows);
+		List<Exchange> saved = exchanges.saveAll(rows);
+		Map<EngineResult.Call, Long> savedIds = new IdentityHashMap<>();
+		// 뒤에 붙은 탐침과 다시 부른 요청은 화면이 부른 것이 아니라 화면과 잇지 않음
+		for (int i = 0; i < picked.size(); i++) {
+			savedIds.put(picked.get(i), saved.get(i).getId());
+		}
 		saveScreenEndpoints(result, roles, failedNames, screenIds, endpointIds, savedIds);
+		return saved;
 	}
 
 	/** 견본의 헤더는 엔진이 토큰을 잘라 두므로, 전체 기록에서 같은 요청을 찾아 저장 */
-	private Map<EngineResult.Call, Long> saveExchanges(Path dir, EngineResult result, RunRoles roles, Set<String> failedNames,
-			Map<String, Long> endpointIds) {
+	private static void addCrawled(Path dir, EngineResult result, RunRoles roles, Set<String> failedNames,
+			Map<String, Long> endpointIds, List<EngineResult.Call> picked, List<Exchange> rows) {
 		Map<CallKey, Deque<EngineResult.Call>> recorded = new HashMap<>();
 		result.calls().forEach(call -> recorded.computeIfAbsent(new CallKey(call), k -> new ArrayDeque<>()).add(call));
-		List<EngineResult.Call> picked = new ArrayList<>();
-		List<Exchange> rows = new ArrayList<>();
 		for (EngineResult.Api api : result.apis()) {
 			// 탐침의 요청과 응답은 다른 파일에 있어 addProbes에서 저장
 			if (Boolean.TRUE.equals(api.probed())) {
@@ -111,7 +123,7 @@ class ExchangeSaver {
 				}
 				Deque<EngineResult.Call> same = recorded.get(new CallKey(sample));
 				if (same == null || same.isEmpty()) {
-					throw new IllegalStateException("요청 기록에 없는 견본: " + api.key());
+					throw new ResultSaveException("요청 기록에 없는 견본: " + api.key());
 				}
 				EngineResult.Call call = same.poll();
 				picked.add(call);
@@ -119,14 +131,6 @@ class ExchangeSaver {
 						roles.accountId(sample.role())));
 			}
 		}
-		addProbes(dir, result, roles, failedNames, endpointIds, rows);
-		List<Exchange> saved = exchanges.saveAll(rows);
-		Map<EngineResult.Call, Long> ids = new IdentityHashMap<>();
-		// 뒤에 붙은 탐침은 화면이 부른 요청이 아니라 화면과 잇지 않음
-		for (int i = 0; i < picked.size(); i++) {
-			ids.put(picked.get(i), saved.get(i).getId());
-		}
-		return ids;
 	}
 
 	private static void addProbes(Path dir, EngineResult result, RunRoles roles, Set<String> failedNames,
@@ -140,6 +144,24 @@ class ExchangeSaver {
 				}
 			}
 		});
+	}
+
+	/** 역할을 바꿔 다시 부른 요청과 응답 (3.7.2). 보내지 않은 칸, 목록에 없는 API, 로그인에 실패한 계정은 제외 */
+	private static void addReplays(Path dir, EngineResult result, RunRoles roles, Set<String> failedNames,
+			Map<String, Long> endpointIds, List<Exchange> rows) {
+		for (EngineResult.Row row : result.replay().results()) {
+			Long endpointId = endpointIds.get(row.key());
+			if (endpointId == null) {
+				continue;
+			}
+			row.roles().forEach((name, cell) -> {
+				if (cell.answered() && !failedNames.contains(name)) {
+					roles.find(name).ifPresent(role -> rows.add(toExchange(dir, rows.size() + 1,
+							cell.toCall(name, row.key().split(" ", 2)[0]), ExchangeKind.CROSS_REPLAY, endpointId, role.id(),
+							roles.accountId(name))));
+				}
+			});
+		}
 	}
 
 	private static Exchange toExchange(Path dir, int number, EngineResult.Call call, ExchangeKind kind, Long endpointId, Long roleId,
@@ -278,7 +300,7 @@ class ExchangeSaver {
 			// 이모지 중간에서 잘린 글자가 있어도 실패하지 않도록 바이트로 저장
 			Files.write(dir.resolve(BODY_DIR).resolve(name), body.getBytes(StandardCharsets.UTF_8));
 		} catch (IOException e) {
-			throw new IllegalStateException("본문 파일을 저장할 수 없음: " + name, e);
+			throw new ResultSaveException("본문 파일을 저장할 수 없음: " + name, e);
 		}
 		return BODY_DIR + "/" + name;
 	}

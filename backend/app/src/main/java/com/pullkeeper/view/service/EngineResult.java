@@ -1,13 +1,16 @@
 package com.pullkeeper.view.service;
 
+import com.pullkeeper.view.entity.ScreenAccess;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 
 /**
  * 엔진 결과 파일에서 저장에 쓰는 칸만 옮긴 모양 (C.6). 엔진은 값이 null이면 칸을 빼므로 빈 묶음으로 채움.
- * probeCalls는 04-probe-exchanges.json의 탐침 요청
+ * entries는 screen-access.json의 화면 진입 판정, probeCalls는 04-probe-exchanges.json의 탐침 요청
  */
-record EngineResult(List<Api> apis, List<Crawl> crawls, Replay replay, List<Call> calls, List<Call> probeCalls) {
+record EngineResult(List<Api> apis, List<Crawl> crawls, List<Entry> entries, Replay replay, List<Call> calls,
+		List<Call> probeCalls) {
 
 	/** inventory.json 한 줄. key는 "GET /api/documents/{id}" 모양 */
 	record Api(String key, String method, String origin, String template, List<String> query, List<String> body,
@@ -41,11 +44,15 @@ record EngineResult(List<Api> apis, List<Crawl> crawls, Replay replay, List<Call
 		}
 	}
 
-	/** 03-crawls.json 한 줄. pagesVisited는 열어 보려고 한 화면, screens는 실제로 도착해 찍은 화면 */
-	record Crawl(String role, Boolean ok, List<String> pagesVisited, Map<String, String> screens) {
-		Crawl {
-			pagesVisited = orEmpty(pagesVisited);
-			screens = orEmpty(screens);
+	/** 03-crawls.json 한 줄. ok가 거짓이면 로그인 실패 */
+	record Crawl(String role, Boolean ok) {
+	}
+
+	/** screen-access.json 한 줄. 계정 하나와 화면 하나의 진입 판정. 열어 본 계정 모두에서 404인 화면은 엔진이 뺌 */
+	record Entry(String role, String template, String url, ScreenAccess access, Boolean isEstimated, String reason,
+			String redirectTo, List<String> blockedUrls, String capture, LocalDateTime capturedAt) {
+		Entry {
+			blockedUrls = orEmpty(blockedUrls);
 		}
 	}
 
@@ -69,8 +76,24 @@ record EngineResult(List<Api> apis, List<Crawl> crawls, Replay replay, List<Call
 		}
 	}
 
-	/** url과 differs는 탐침에만 있음. url은 이 역할만 다른 주소로 확인했을 때, differs는 없는 주소의 응답과 다른지 */
-	record Cell(String result, Integer status, String url, Boolean differs) {
+	/**
+	 * 계정 하나의 결과. differs는 탐침에만 있고 없는 주소의 응답과 다른지를 뜻함.
+	 * url은 탐침이면 이 계정만 다른 주소로 확인했을 때, 다시 부른 결과면 요청을 보냈을 때 있음. reqHeaders부터는 다시 부른 결과에만 있음
+	 */
+	record Cell(String result, Integer status, String url, Boolean differs, Map<String, String> reqHeaders, String postData,
+			Map<String, String> resHeaders, String resBody, Long ts, Integer timeMs, Integer resSizeBytes,
+			Boolean resTruncated) {
+
+		/** 보내고 응답까지 받았는지. 응답이 없는 요청은 03-exchanges.json처럼 저장하지 않음 (3.5.1) */
+		boolean answered() {
+			return url != null && ts != null && status != null && status > 0;
+		}
+
+		/** 요청 기록과 같은 모양으로 변환. 화면이 부른 것이 아니라 화면과 동작은 빈 값 */
+		Call toCall(String role, String method) {
+			return new Call(role, null, null, method, url, reqHeaders, postData, status, resHeaders, resBody, null, ts, timeMs,
+					resSizeBytes, resTruncated);
+		}
 	}
 
 	private static <T> List<T> orEmpty(List<T> list) {
