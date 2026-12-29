@@ -6,6 +6,7 @@ import com.pullkeeper.view.entity.Exchange;
 import com.pullkeeper.view.entity.ExchangeKind;
 import com.pullkeeper.view.entity.ScreenEndpoint;
 import com.pullkeeper.view.entity.TriggerKind;
+import com.pullkeeper.view.repository.EndpointRepository;
 import com.pullkeeper.view.repository.ExchangeRepository;
 import com.pullkeeper.view.repository.ScreenEndpointRepository;
 import java.io.IOException;
@@ -26,6 +27,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -42,8 +44,12 @@ class ExchangeSaver {
 	private static final Pattern CUT_MARK = Pattern.compile("…\\(\\+\\d+\\)\\z");
 	private static final Pattern TEXT_TYPE = Pattern.compile("json|xml|text/|javascript|x-www-form-urlencoded");
 
+	private static final int NO_RESPONSE = 0;
+	private static final int COMMON_MIN_SCREENS = 5;
+
 	private final ExchangeRepository exchanges;
 	private final ScreenEndpointRepository screenEndpoints;
+	private final EndpointRepository endpoints;
 
 	/** 견본과 전체 기록에서 같은 요청을 찾는 기준 */
 	private record CallKey(String role, String page, String action, String method, String url, Integer status) {
@@ -54,6 +60,27 @@ class ExchangeSaver {
 	}
 
 	private record Link(Long screenId, Long endpointId, Long roleId, TriggerKind trigger) {
+	}
+
+	/** 같은 줄로 합친 요청의 대표값. 코드와 연결한 요청은 항상 같은 요청의 것이고, 그 요청을 저장하지 않았으면 연결은 null */
+	private record Called(Integer statusCode, Long exchangeId) {
+
+		Called merge(Called other) {
+			int difference = priority(other.statusCode) - priority(statusCode);
+			// 순서가 같으면 요청과 응답을 저장해 둔 쪽을 선택
+			return difference > 0 || difference == 0 && exchangeId == null && other.exchangeId != null ? other : this;
+		}
+
+		/** 성공, 401과 403, 나머지 실패, 응답 없음, 보내지 않음 순서 */
+		private static int priority(Integer status) {
+			if (status == null) {
+				return 0;
+			}
+			if (status == NO_RESPONSE) {
+				return 1;
+			}
+			return status < 400 ? 4 : status == 401 || status == 403 ? 3 : 2;
+		}
 	}
 
 	/** screenIds는 경로 틀, endpointIds는 "GET /api/documents/{id}" 모양의 키로 찾는 번호 */
@@ -128,7 +155,7 @@ class ExchangeSaver {
 
 	private void saveScreenEndpoints(EngineResult result, RunRoles roles, Set<String> failedNames, Map<String, Long> screenIds,
 			Map<String, Long> endpointIds, Map<EngineResult.Call, Long> savedIds) {
-		Map<Link, Long> links = new LinkedHashMap<>();
+		Map<Link, Called> links = new LinkedHashMap<>();
 		int noScreen = 0;
 		int noEndpoint = 0;
 		for (EngineResult.Call call : result.calls()) {
@@ -145,10 +172,7 @@ class ExchangeSaver {
 				noScreen++;
 			} else {
 				Link link = new Link(screenId, endpointId, role.id(), trigger(call.action()));
-				Long exchangeId = savedIds.get(call);
-				if (links.get(link) == null) {
-					links.put(link, exchangeId);
-				}
+				links.merge(link, new Called(statusCode(call), savedIds.get(call)), Called::merge);
 			}
 		}
 		screenEndpoints.saveAll(links.entrySet().stream().map(e -> ScreenEndpoint.builder()
@@ -156,10 +180,33 @@ class ExchangeSaver {
 				.endpointId(e.getKey().endpointId())
 				.targetRoleId(e.getKey().roleId())
 				.triggerKind(e.getKey().trigger())
-				.exchangeId(e.getValue())
+				.statusCode(e.getValue().statusCode())
+				.exchangeId(e.getValue().exchangeId())
 				.build()).toList());
-		log.info("요청 저장 견본={} 화면과 API 연결={} 화면을 못 찾은 요청={} API를 못 찾은 요청={}", savedIds.size(), links.size(),
-				noScreen, noEndpoint);
+		Set<Long> common = commonEndpoints(links.keySet());
+		if (!common.isEmpty()) {
+			endpoints.markCommon(common);
+		}
+		log.info("요청 저장 견본={} 화면과 API 연결={} 공통 요청={} 화면을 못 찾은 요청={} API를 못 찾은 요청={}", savedIds.size(), links.size(),
+				common.size(), noScreen, noEndpoint);
+	}
+
+	/** 막은 요청은 null. 보냈는데 응답이 없으면 0 */
+	private static Integer statusCode(EngineResult.Call call) {
+		if (call.status() != null && call.status() > 0) {
+			return call.status();
+		}
+		return call.blockReason() == null ? NO_RESPONSE : null;
+	}
+
+	/** API를 부른 화면의 절반 이상, 최소 5개 화면에서 부르는 API. 엔진 리포트(Report.java)와 같은 기준 */
+	private static Set<Long> commonEndpoints(Set<Link> links) {
+		long screens = links.stream().map(Link::screenId).distinct().count();
+		Map<Long, Set<Long>> screensByEndpoint = links.stream().collect(Collectors.groupingBy(Link::endpointId,
+				Collectors.mapping(Link::screenId, Collectors.toSet())));
+		return screensByEndpoint.entrySet().stream()
+				.filter(e -> e.getValue().size() >= COMMON_MIN_SCREENS && e.getValue().size() * 2 >= screens)
+				.map(Map.Entry::getKey).collect(Collectors.toSet());
 	}
 
 	private static TriggerKind trigger(String action) {
