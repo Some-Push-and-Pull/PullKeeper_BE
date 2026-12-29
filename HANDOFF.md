@@ -209,7 +209,7 @@ java -cp crawler/target/crawler.jar com.microsoft.playwright.CLI install chromiu
 - **주소를 짐작해 찾은 API:** `inventory.json`에 `probed: true`로 들어간다. 요청과 응답은 `04-probe-exchanges.json`에 있지만 화면이 부른 것이 아니라 `pages`는 비어 있다.
 - **범위 밖:** 호스트 이름이 같으면 포트가 달라도 안이다. 같은 도메인의 다른 주소는 API만 보낸다. 나머지는 막고 `blockedHosts`와 결과 폴더의 `blocked-requests.json`에 남긴다. 글꼴, 스타일, 스크립트, 그림 파일은 막지 않는다.
 - **기술 스택:** `01-fingerprint.json`의 `techStack`에 이름과 근거, `versionLeaks`에 버전이 보이는 헤더, `errorPage`에 오류 페이지 응답을 적는다. 오류 페이지는 `/api/pullkeeper-not-found`를 1번 불러서 본다. 규칙은 `TechStack.java`에 있다. DB의 `tech_stack_json`에는 아직 저장하지 않는다.
-- **공개 API 문서:** `01-fingerprint.json`의 `apiDocs`에 문서 주소마다 응답 코드와 결과를 적는다. `FOUND`(문서 확보), `RESTRICTED`(접근 제한), `UNKNOWN`(확인 불가), `GRAPHQL`, `NONE`(없음) 중 하나다. 401과 403은 없는 주소의 응답 코드와 다를 때만 `RESTRICTED`다. GET으로 20번까지만 부른다. 문서에 적힌 API 주소는 `02-discovered.json`의 후보(`kind`는 `api-doc`)로 넘기고, 있는지는 다시 부르기 단계에서 확인한다. 규칙은 `ApiDocs.java`에 있다.
+- **공개 API 문서:** `01-fingerprint.json`의 `apiDocs`에 문서 주소마다 응답 코드와 결과를 적는다. `FOUND`(문서 확보), `RESTRICTED`(접근 제한), `UNKNOWN`(확인 불가), `GRAPHQL`, `NONE`(없음) 중 하나다. 401과 403은 없는 주소의 응답 코드와 다를 때만 `RESTRICTED`다. GET으로 20번까지만 부른다. 문서에 적힌 API 주소는 `02-discovered.json`의 후보(`kind`는 `api-doc`)로 넘기고, 있는지는 다시 부르기 단계에서 확인한다. `/actuator` 아래는 문서나 자바스크립트에 적혀 있어도 `mappings` 말고는 부르지 않는다. 로그인 없이 열린 주소는 `wellKnown`에도 적는다. 규칙은 `ApiDocs.java`에 있다.
 - **비밀번호:** 파일에 쓰기 직전에 `[가림:비밀번호:길이]`로 바꾼다 (`Mask.java`). 토큰과 쿠키는 그대로 둔다.
 - **일회용 계정:** 체크한 계정이 있으면 그 계정 하나로, 없으면 새로 가입해서 비밀번호 변경, 로그아웃, 탈퇴를 실행한다. 전체 실행 모드에서만 한다. 체크한 계정은 실행한 뒤 쓸 수 없으므로 다시 등록해야 한다.
 
