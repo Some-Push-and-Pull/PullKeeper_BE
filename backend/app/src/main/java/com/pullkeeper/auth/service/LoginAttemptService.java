@@ -54,6 +54,11 @@ public class LoginAttemptService {
 		redis.delete(failureKey(loginId));
 	}
 
+	/** 비밀번호를 새로 정하면 실패 횟수와 잠금을 모두 지움 (1.1.5) */
+	public void reset(String loginId) {
+		redis.delete(List.of(failureKey(loginId), lockKey(loginId)));
+	}
+
 	private static String failureKey(String loginId) {
 		return "login:failure:" + Sha256.hex(loginId);
 	}

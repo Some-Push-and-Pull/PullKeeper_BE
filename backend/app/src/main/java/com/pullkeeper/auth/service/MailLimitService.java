@@ -7,7 +7,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Service;
 
-/** 같은 이메일로 1분에 한 번, 하루에 10번까지만 보냄 (1.1.4, 1.1.5). 가입하지 않은 이메일도 똑같이 셈 */
+/** 같은 이메일로 1분에 한 번, 하루에 10번까지만 보냄 (1.1.4, 1.1.5) */
 @Service
 @RequiredArgsConstructor
 public class MailLimitService {
@@ -34,7 +34,7 @@ public class MailLimitService {
 
 	/** 용도마다 따로 셈. 함께 세면 아이디를 찾은 직후의 비밀번호 찾기 메일이 말없이 가지 않음 */
 	public enum Purpose {
-		FIND_ID
+		FIND_ID, PASSWORD_RESET
 	}
 
 	public boolean tryAcquire(Purpose purpose, String email) {

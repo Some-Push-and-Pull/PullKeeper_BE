@@ -15,7 +15,9 @@ public enum AuthErrorCode implements ErrorCode {
 	LOGIN_ID_DUPLICATED(409, "이미 쓰는 아이디입니다."),
 	/** 없는 아이디와 틀린 비밀번호를 구분하지 않음 (1.1.2) */
 	INVALID_CREDENTIALS(401, "아이디 또는 비밀번호가 올바르지 않습니다."),
-	ACCOUNT_LOCKED(423, "계정이 잠겼습니다. 15분 뒤에 다시 시도하세요.");
+	ACCOUNT_LOCKED(423, "계정이 잠겼습니다. 15분 뒤에 다시 시도하세요."),
+	/** 만료됐거나, 이미 썼거나, 없는 재설정 토큰. 어느 쪽인지 구분하지 않음 (1.1.5) */
+	INVALID_TOKEN(400, "링크가 만료되었거나 이미 쓴 링크입니다.");
 
 	private final int status;
 	private final String message;
