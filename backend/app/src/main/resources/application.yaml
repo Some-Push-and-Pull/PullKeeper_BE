@@ -40,6 +40,8 @@ app:
   # 로그인을 만들기 전까지 쓰는 임시 회원. 배포할 때 켜면 누구나 들어온다
   dev-user: ${DEV_USER:false}
   target-account-key: ${TARGET_ACCOUNT_KEY}
+  # 메일 속 링크에 쓰는 화면 주소. 요청의 Host 헤더로 만들면 가짜 사이트로 바뀔 수 있다
+  base-url: ${APP_BASE_URL:http://localhost:5174}
   # 아이디, 비밀번호 찾기 메일. 적지 않으면 로컬 메일 확인 도구(Mailpit)로 보낸다
   mail:
     host: ${MAIL_HOST:localhost}

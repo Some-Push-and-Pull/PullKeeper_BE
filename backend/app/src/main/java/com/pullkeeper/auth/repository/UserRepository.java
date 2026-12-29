@@ -25,4 +25,10 @@ public interface UserRepository extends JpaRepository<User, Long> {
 	@Modifying
 	@Query("update User u set u.lastLoginAt = :loginAt where u.id = :id")
 	void updateLastLoginAt(Long id, LocalDateTime loginAt);
+
+	/** 직접 쓰는 조회문은 수정 시각을 저절로 바꾸지 않으므로 함께 적음 */
+	@Transactional
+	@Modifying
+	@Query("update User u set u.passwordHash = :passwordHash, u.updatedAt = :updatedAt where u.id = :id")
+	void updatePasswordHash(Long id, String passwordHash, LocalDateTime updatedAt);
 }
