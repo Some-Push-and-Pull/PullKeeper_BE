@@ -8,9 +8,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /** 탐침이 찾은 API 중 JSON 응답으로 확인된 것과 그 요청 고르기 (3.7.1) */
 final class ProbeCalls {
+
+	private static final Pattern PROOF = Pattern.compile("ALLOW|DENY_403|DENY_BODY|CLIENT_\\d+");
 
 	private ProbeCalls() {
 	}
@@ -53,10 +56,9 @@ final class ProbeCalls {
 		return confirmed;
 	}
 
-	/** 거부, 404, 405, 500번대는 근거가 아님. differs가 거짓이면 없는 주소와 같은 응답 */
+	/** 401, 404, 405, 500번대는 근거가 아님 (C.6). differs가 거짓이면 없는 주소와 같은 응답 */
 	private static boolean proves(String name, EngineResult.Cell cell, EngineResult.Call call) {
-		String result = String.valueOf(cell.result());
-		return (result.equals("ALLOW") || result.startsWith("CLIENT_")) && !Boolean.FALSE.equals(cell.differs())
+		return PROOF.matcher(String.valueOf(cell.result())).matches() && !Boolean.FALSE.equals(cell.differs())
 				&& name.equals(call.role()) && call.status() != null && call.status().equals(cell.status()) && isJson(call);
 	}
 
