@@ -72,6 +72,8 @@ class ProjectCreateRequestTest {
 		assertInvalid(withAccount("admin", false, " ", "b"), "roles[0].accounts[0].loginId");
 		assertInvalid(withAccount("admin", false, "a", ""), "roles[0].accounts[0].password");
 		assertInvalid(withAccount("admin", false, "a", "b".repeat(121)), "roles[0].accounts[0].password");
+		assertInvalid(withAccount("a".repeat(51), false, "a", "b"), "roles[0].accounts[0].alias");
+		assertInvalid(withAccount("admin", false, "a".repeat(256), "b"), "roles[0].accounts[0].loginId");
 	}
 
 	@Test
