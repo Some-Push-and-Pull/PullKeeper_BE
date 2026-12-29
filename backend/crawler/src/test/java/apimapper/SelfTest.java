@@ -7,7 +7,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/** 자체 점검: 보내도 되는 요청인지, 비밀번호 가리기, 바뀐 버튼 찾기, 범위 밖 리다이렉트 차단, 늦은 응답의 동작 기록, 역할별 화면 진입 판정. 실행: java -cp ... apimapper.SelfTest */
+/** 자체 점검: 보내도 되는 요청인지, 비밀번호 가리기, 바뀐 버튼 찾기, 범위 밖 리다이렉트 차단, 늦은 응답의 동작 기록, 역할별 화면 진입 판정, 화면 사진. 실행: java -cp ... apimapper.SelfTest */
 public class SelfTest {
     static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError(a + " != " + b); }
     static String sim(List<String> items, String t, boolean last) {
@@ -196,7 +196,7 @@ public class SelfTest {
         eq(on.apply("staff", "/api/home"), Set.of("/")); eq(on.apply("anon", "/api/captcha"), login.equals("/login") ? Set.of(login) : Set.of(login, "/ops"));
         eq(rows.stream().anyMatch(r -> r.template.startsWith("/ex")), false);
         var ops = rows.stream().filter(r -> r.template.equals("/ops") && r.role.equals("staff")).findFirst().get();
-        eq(ops.url, c.target + "ops"); eq(ops.blockedUrls, List.of("/ops")); eq(java.nio.file.Files.exists(c.out.resolve(ops.capture)), true); eq(ops.capturedAt.length(), 19);
+        eq(ops.url, c.target + "ops"); eq(ops.blockedUrls, List.of("/ops")); eq(java.nio.file.Files.exists(c.out.resolve(ops.capture)), true); eq(ops.capture, "screens/staff/ops.png"); eq(java.nio.file.Files.exists(c.out.resolve(Crawl.thumbOf(ops.capture))), true); eq(ops.capturedAt.length(), 19);
         eq(rows.stream().filter(r -> r.template.equals("/hop") && r.role.equals("staff")).findFirst().get().redirectTo, "/");
         // 새로 연 화면에도 안전 모드와 제외 범위를 적용한다. 막은 요청은 load 로 남고, 역할이 쓰는 API 로 세지 않는다
         eq(calls.stream().anyMatch(x -> x.contains("/ex/") || x.contains("/api/save")), false);
@@ -214,6 +214,48 @@ public class SelfTest {
         String crawls = java.nio.file.Files.readString(c.out.resolve("03-crawls.json")); eq(crawls.contains("looks") || crawls.contains("shotAt") || crawls.contains("blank"), false);
         Guard.active = null; s.stop(0);
         System.out.println("ok 안 연 화면을 열어 진입 판정 (로그인 " + login + ")");
+    }
+
+    static int rgb(java.awt.image.BufferedImage i, int x, int y) { return i.getRGB(x, y) & 0xffffff; }
+    /** 비슷한 색인지. JPG 는 색이 조금 달라진다 */
+    static boolean near(int a, int b) { for (int k = 0; k < 24; k += 8) if (Math.abs((a >> k & 255) - (b >> k & 255)) > 12) return false; return true; }
+    static void shots() throws Exception {
+        // 늦게 온 응답으로 위쪽이 초록이 되고, 누르거나 입력하면 전체가 빨강이 되는 긴 화면
+        String head = "<style>body{margin:0}#t{height:800px;background:#888}#b{height:2200px;background:#00f}</style>", body = "<div id=t>불러오는 중</div><button onclick=bad()>누르기</button><input id=q name=q oninput=bad()><div id=b></div>"
+                + "<script>function bad(){document.body.innerHTML='<div style=\"height:3000px;background:#f00\">x</div>'};fetch('/api/slow').then(r=>r.text()).then(()=>{t.style.background='#0a0';t.textContent=''})</script>";
+        var s = srv(x -> {
+            String p = x.getRequestURI().getPath(); x.getResponseHeaders().add("content-type", "text/html; charset=utf-8");
+            if (p.equals("/api/slow")) try { Thread.sleep(1500); } catch (InterruptedException e) { return; }
+            if (p.equals("/gone") || p.contains("no-such")) send(x, 404, "<p>없음</p>"); else if (p.startsWith("/api")) send(x, 200, "{}");
+            else if (p.equals("/busy")) send(x, 200, "<p id=n></p><script>setInterval(()=>{n.textContent=Math.random()},50)</script>");
+            else if (p.equals("/late")) send(x, 200, "<p>이동 중</p><script>fetch('/api/slow').then(()=>{location.href='/end'})</script>");
+            else if (p.equals("/end")) send(x, 200, "<h1>도착</h1>");
+            else if (p.equals("/huge")) send(x, 200, "<style>body{margin:0}</style><div style='height:40000px;width:3000px;background:#0ff'></div>");
+            else send(x, 200, head + body + "<a href=/gone>g</a><a href=/late>l</a><a href=/huge>h</a><script>alert('안내')</script>");
+        });
+        Cfg c = new Cfg(); c.target = "http://127.0.0.1:" + s.getAddress().getPort() + "/"; c.scope = List.of("127.0.0.1"); c.crawl.readOnly = true; c.crawl.dummyEmail = "a@b.c"; c.crawl.dummyEmails = List.of("a@b.c");
+        c.out = java.nio.file.Files.createTempDirectory("shots"); c.DENIED = c.SUBMIT = c.CANCEL = c.EXIT = c.exemptRx = Util.rx("(?!)"); Guard.active = c;
+        var role = new Cfg.Role(); role.name = "anon"; c.roles.add(role); Main.cfg = c;
+        try (var b = new Util.Session(c)) {
+            var sum = new Crawl(c, role, new ArrayList<>()).run(b.browser, List.of());
+            eq(new TreeMap<>(sum.screens), new TreeMap<>(Map.of("/", "screens/anon/root.png", "/end", "screens/anon/end.png", "/huge", "screens/anon/huge.png"))); eq(sum.notFound.contains("/gone"), true); eq(sum.shotAt.keySet(), sum.screens.keySet());
+            for (String f : sum.screens.values()) { // 원본마다 작은 사진이 옆에 있다
+                byte[] h = java.nio.file.Files.readAllBytes(c.out.resolve(Crawl.thumbOf(f))); eq(h[0] == (byte) 0xff && h[1] == (byte) 0xd8, true);
+                var i = javax.imageio.ImageIO.read(c.out.resolve(Crawl.thumbOf(f)).toFile()); eq(i.getWidth() + "x" + i.getHeight(), "344x215");
+                h = java.nio.file.Files.readAllBytes(c.out.resolve(f)); eq(new String(h, 1, 3), "PNG");
+            }
+            var full = javax.imageio.ImageIO.read(c.out.resolve("screens/anon/root.png").toFile()); var th = javax.imageio.ImageIO.read(c.out.resolve("screens/anon/root_thumb.jpg").toFile());
+            eq(full.getWidth(), 1280); eq(full.getHeight() >= 3000, true);
+            eq(rgb(full, 900, 400), 0x00aa00); eq(rgb(full, 900, 2900), 0x0000ff); // 다 뜬 뒤, 누르기 전의 모습을 끝까지
+            eq(near(rgb(th, 300, 5), 0x00aa00) && near(rgb(th, 300, 210), 0x00aa00), true);
+            var huge = javax.imageio.ImageIO.read(c.out.resolve("screens/anon/huge.png").toFile()); eq(huge.getWidth() + "x" + huge.getHeight(), "1280x" + Crawl.MAX_SHOT);
+            // 계속 바뀌는 화면은 상한까지만 기다린다
+            var page = b.browser.newContext(Util.ctxOpts()).newPage(); page.navigate(c.target + "busy"); long t = System.currentTimeMillis(); eq(Util.still(page, 1500), false); eq(System.currentTimeMillis() - t < 3000, true);
+            page.navigate(c.target + "end"); eq(Util.still(page, 3000), true);
+        }
+        eq(Crawl.thumbOf("screens/a.b/docs_{id}.png"), "screens/a.b/docs_{id}_thumb.jpg");
+        Guard.active = null; s.stop(0);
+        System.out.println("ok 화면 사진과 작은 사진");
     }
 
     /** 탐침 한 줄. r: 역할=결과 코드(뒤에 ! 가 있으면 없는 주소와 다르게 답함) */
@@ -265,7 +307,7 @@ public class SelfTest {
         guard();
         mask();
         stack();
-        access();
+        access(); shots();
         replay(); screens("/login"); screens("/signin");
 
         AtomicInteger hits = new AtomicInteger();
