@@ -46,6 +46,8 @@ class ExchangeSaver {
 
 	private static final int NO_RESPONSE = 0;
 	private static final int COMMON_MIN_SCREENS = 5;
+	/** 탐침 요청도 엔진의 견본처럼 API와 계정마다 2개까지 저장 */
+	private static final int PROBES_PER_ACCOUNT = 2;
 
 	private final ExchangeRepository exchanges;
 	private final ScreenEndpointRepository screenEndpoints;
@@ -98,7 +100,7 @@ class ExchangeSaver {
 		List<EngineResult.Call> picked = new ArrayList<>();
 		List<Exchange> rows = new ArrayList<>();
 		for (EngineResult.Api api : result.apis()) {
-			// 탐침의 요청과 응답은 다른 파일에 있어 T47에서 저장
+			// 탐침의 요청과 응답은 다른 파일에 있어 addProbes에서 저장
 			if (Boolean.TRUE.equals(api.probed())) {
 				continue;
 			}
@@ -113,19 +115,35 @@ class ExchangeSaver {
 				}
 				EngineResult.Call call = same.poll();
 				picked.add(call);
-				rows.add(toExchange(dir, rows.size() + 1, call, endpointIds.get(api.key()), role.id(),
+				rows.add(toExchange(dir, rows.size() + 1, call, ExchangeKind.CRAWLED, endpointIds.get(api.key()), role.id(),
 						roles.accountId(sample.role())));
 			}
 		}
+		addProbes(dir, result, roles, failedNames, endpointIds, rows);
 		List<Exchange> saved = exchanges.saveAll(rows);
 		Map<EngineResult.Call, Long> ids = new IdentityHashMap<>();
-		for (int i = 0; i < saved.size(); i++) {
+		// 뒤에 붙은 탐침은 화면이 부른 요청이 아니라 화면과 잇지 않음
+		for (int i = 0; i < picked.size(); i++) {
 			ids.put(picked.get(i), saved.get(i).getId());
 		}
 		return ids;
 	}
 
-	private static Exchange toExchange(Path dir, int number, EngineResult.Call call, Long endpointId, Long roleId, Long accountId) {
+	private static void addProbes(Path dir, EngineResult result, RunRoles roles, Set<String> failedNames,
+			Map<String, Long> endpointIds, List<Exchange> rows) {
+		ProbeCalls.confirmed(result, roles, failedNames).forEach((key, calls) -> {
+			Map<String, Integer> counts = new HashMap<>();
+			for (EngineResult.Call call : calls) {
+				if (counts.merge(call.role(), 1, Integer::sum) <= PROBES_PER_ACCOUNT) {
+					roles.find(call.role()).ifPresent(role -> rows.add(toExchange(dir, rows.size() + 1, call, ExchangeKind.PROBE,
+							endpointIds.get(key), role.id(), roles.accountId(call.role()))));
+				}
+			}
+		});
+	}
+
+	private static Exchange toExchange(Path dir, int number, EngineResult.Call call, ExchangeKind kind, Long endpointId, Long roleId,
+			Long accountId) {
 		boolean sent = call.status() != null && call.status() > 0;
 		String contentType = header(call.resHeaders(), "content-type");
 		boolean text = contentType == null || TEXT_TYPE.matcher(contentType.toLowerCase(Locale.ROOT)).find();
@@ -133,7 +151,7 @@ class ExchangeSaver {
 				.endpointId(endpointId)
 				.targetRoleId(roleId)
 				.targetAccountId(accountId)
-				.kind(ExchangeKind.CRAWLED)
+				.kind(kind)
 				.pageUrl(limit(call.page(), 1000))
 				.url(limit(call.url(), 2000))
 				.reqHeadersJson(call.reqHeaders())

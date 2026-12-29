@@ -54,6 +54,7 @@ class CrawlResultSaverTest {
 	private String inventory;
 	private String crawls;
 	private String replay;
+	private String probeCalls;
 
 	@BeforeEach
 	void prepare() {
@@ -93,9 +94,11 @@ class CrawlResultSaverTest {
 				   "roles":{"role1#11":{"observed":true,"result":"SKIPPED_HELD"},"role2#21":{"observed":false,"result":"SKIPPED_UNSAFE"},"anonymous":{"observed":false,"result":"CLIENT_422","status":422}}},
 				  {"key":"GET /api/fake-page","method":"GET","template":"/api/fake-page","roles":{"role1#11":{"result":"NOT_FOUND"}}}],
 				 "probes":[
-				  {"template":"/api/health","source":"dictionary(child)","url":"http://sample.test:8080/api/health","exists":true,"roles":{"role1#11":{"result":"ALLOW"},"anonymous":{"result":"ALLOW"}}},
+				  {"template":"/api/health","source":"dictionary(child)","url":"http://sample.test:8080/api/health","exists":true,"roles":{"role1#11":{"result":"ALLOW","status":200},"anonymous":{"result":"ALLOW","status":200}}},
 				  {"template":"/api/ghost","source":"js-bundle","url":"http://sample.test:8080/api/ghost","exists":false,"roles":{}}]}
 				""";
+		probeCalls = "[" + probeCall("role1#11", "/api/health", 200, "application/json") + ","
+				+ probeCall("anonymous", "/api/health", 200, "application/json") + "]";
 	}
 
 	@Test
@@ -150,6 +153,78 @@ class CrawlResultSaverTest {
 	}
 
 	@Test
+	@DisplayName("401이나 500번대만 받은 탐침, JSON이 아닌 탐침, 없는 주소와 응답이 같은 탐침은 목록에 넣지 않는다")
+	void dropsUnconfirmedProbe() throws Exception {
+		addProbe("/api/denied", "/api/denied", "\"role1#11\":{\"result\":\"ERROR_5XX\",\"status\":500},\"anonymous\":{\"result\":\"DENY_401\",\"status\":401}");
+		addProbe("/api/page", "/api/page", "\"role1#11\":{\"result\":\"ALLOW\",\"status\":200,\"differs\":true}");
+		addProbe("/api/same", "/api/same", "\"role1#11\":{\"result\":\"CLIENT_400\",\"status\":400,\"differs\":false}");
+		addProbeCall(probeCall("anonymous", "/api/denied", 401, "application/json"));
+		addProbeCall(probeCall("role1#11", "/api/page", 200, "text/html"));
+		addProbeCall(probeCall("role1#11", "/api/same", 400, "application/json"));
+		inventory = inventory.replaceFirst("\\[", """
+				[{"key":"GET /api/page","method":"GET","origin":"http://sample.test:8080","template":"/api/page","probed":true,
+				  "byRole":{"role1#11":{"count":1,"statuses":{"200":1}}}},""");
+		save();
+		assertThat(all(Endpoint.class)).hasSize(5).extracting(Endpoint::getPathTemplate)
+				.contains("/api/health").doesNotContain("/api/denied", "/api/page", "/api/same");
+	}
+
+	@Test
+	@DisplayName("모든 역할이 403이나 거부 본문만 받은 탐침도 있는 API로 저장하고, 없는 주소와 응답이 같으면 뺀다")
+	void savesForbiddenProbe() throws Exception {
+		addProbe("/api/secret", "/api/secret", "\"role1#11\":{\"result\":\"DENY_403\",\"status\":403,\"differs\":true},\"anonymous\":{\"result\":\"DENY_401\",\"status\":401,\"differs\":true}");
+		addProbe("/api/refused", "/api/refused", "\"role1#11\":{\"result\":\"DENY_BODY\",\"status\":200,\"differs\":true}");
+		addProbe("/api/wall", "/api/wall", "\"role1#11\":{\"result\":\"DENY_403\",\"status\":403,\"differs\":false}");
+		addProbeCall(probeCall("role1#11", "/api/secret", 403, "application/json"));
+		addProbeCall(probeCall("anonymous", "/api/secret", 401, "application/json"));
+		addProbeCall(probeCall("role1#11", "/api/refused", 200, "application/json"));
+		addProbeCall(probeCall("role1#11", "/api/wall", 403, "application/json"));
+		save();
+		assertThat(all(Endpoint.class)).extracting(Endpoint::getPathTemplate)
+				.contains("/api/secret", "/api/refused").doesNotContain("/api/wall");
+		assertThat(access("GET", "/api/secret", ADMIN)).isEqualTo("FORBIDDEN null NONE");
+	}
+
+	@Test
+	@DisplayName("화면에서 찾은 API를 탐침이 다른 변수 이름으로 찾아도 한 줄로 합치고 출처를 모두 적는다")
+	void mergesProbeIntoBrowserApi() throws Exception {
+		addProbe("/api/documents/{uuid}", "/api/documents/7", "\"role2#21\":{\"result\":\"ALLOW\",\"status\":200,\"differs\":true}");
+		addProbeCall(probeCall("role2#21", "/api/documents/7", 200, "application/json"));
+		save();
+		Long id = endpoint("GET", "/api/documents/{id}").getId();
+		assertThat(all(Endpoint.class)).hasSize(5);
+		assertThat(all(EndpointSource.class)).filteredOn(s -> s.getEndpointId().equals(id))
+				.extracting(EndpointSource::getSource).containsExactlyInAnyOrder(CollectSource.BROWSER, CollectSource.PROBE);
+	}
+
+	@Test
+	@DisplayName("역할마다 다른 주소로 확인한 탐침은 그 주소의 API에 권한을 적는다")
+	void usesUrlOfRole() throws Exception {
+		addProbe("/api/files/{id}", "/api/files/1", """
+				"role1#11":{"result":"NOT_FOUND","status":404,"differs":false},
+				"role2#21":{"result":"ALLOW","status":200,"differs":true,"url":"http://sample.test:8080/api/files/2026-12-29"}""");
+		addProbeCall(probeCall("role2#21", "/api/files/2026-12-29", 200, "application/json"));
+		save();
+		assertThat(access("GET", "/api/files/{date}", STAFF)).isEqualTo("ALLOWED null NONE");
+		assertThat(all(Endpoint.class)).hasSize(6);
+	}
+
+	private void addProbe(String template, String path, String roles) {
+		replay = replay.replace("\"probes\":[", "\"probes\":[{\"template\":\"%s\",\"url\":\"http://sample.test:8080%s\",\"exists\":true,\"roles\":{%s}},"
+				.formatted(template, path, roles));
+	}
+
+	private void addProbeCall(String call) {
+		probeCalls = "[" + call + "," + probeCalls.substring(1);
+	}
+
+	private static String probeCall(String role, String path, int status, String type) {
+		return """
+				{"role":"%s","action":"probe","method":"GET","url":"http://sample.test:8080%s","status":%d,
+				 "resHeaders":{"content-type":"%s"},"ts":1000}""".formatted(role, path, status, type);
+	}
+
+	@Test
 	@DisplayName("경로와 쿼리의 형식과 예시 값, 정렬 키와 폴더를 채운다")
 	void fillsParams() throws Exception {
 		save();
@@ -198,6 +273,7 @@ class CrawlResultSaverTest {
 		Files.writeString(dir.resolve("03-crawls.json"), crawls);
 		Files.writeString(dir.resolve("04-replay.json"), replay);
 		Files.writeString(dir.resolve("03-exchanges.json"), "[]");
+		Files.writeString(dir.resolve("04-probe-exchanges.json"), probeCalls);
 		JsonMapper json = JsonMapper.builder().build();
 		new CrawlResultSaver(new EngineResultReader(json), json, repository(ScreenRepository.class),
 				repository(ScreenRoleViewRepository.class), repository(EndpointRepository.class),
