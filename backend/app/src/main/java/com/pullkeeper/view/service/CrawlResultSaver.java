@@ -140,11 +140,15 @@ public class CrawlResultSaver {
 
 	private List<Found> collect(EngineResult result, RunRoles roles, Set<String> failedNames) {
 		Map<String, Found> found = new LinkedHashMap<>();
+		Set<String> confirmed = ProbeCalls.confirmed(result, roles, failedNames).keySet();
 		for (EngineResult.Api api : result.apis()) {
-			Found f = new Found(api.method(), api.origin(), api.template());
-			found.put(api.key(), f);
 			// 엔진이 주소를 짐작해 찾은 API도 목록에 들어 있음. 화면이 부른 것이 아니라 호출한 역할에서 제외
 			boolean probed = Boolean.TRUE.equals(api.probed());
+			if (probed && !confirmed.contains(api.key())) {
+				continue;
+			}
+			Found f = new Found(api.method(), api.origin(), api.template());
+			found.put(api.key(), f);
 			f.sources().add(probed ? CollectSource.PROBE : CollectSource.BROWSER);
 			f.params().addNames(ParamLocation.QUERY, api.query());
 			f.params().addNames(ParamLocation.BODY, api.body());
@@ -167,12 +171,19 @@ public class CrawlResultSaver {
 			});
 		}
 		for (EngineResult.Probe probe : result.replay().probes()) {
-			if (Boolean.TRUE.equals(probe.exists())) {
-				Found f = found.computeIfAbsent("GET " + probe.template(), k -> new Found("GET", probe.url(), probe.template()));
-				f.sources().add(CollectSource.PROBE);
-				f.params().addUrl(f.template(), probe.url());
-				addReplayed(f, probe.roles(), roles, failedNames);
+			if (!Boolean.TRUE.equals(probe.exists())) {
+				continue;
 			}
+			probe.roles().forEach((name, cell) -> {
+				String url = ProbeCalls.url(probe, cell);
+				String key = ProbeCalls.key(url);
+				if (confirmed.contains(key)) {
+					Found f = found.computeIfAbsent(key, k -> new Found("GET", url, PathTemplates.fromUrl(url)));
+					f.sources().add(CollectSource.PROBE);
+					f.params().addUrl(f.template(), url);
+					addReplayed(f, Map.of(name, cell), roles, failedNames);
+				}
+			});
 		}
 		for (EngineResult.Row row : result.replay().results()) {
 			Found f = found.get(row.key());
@@ -181,6 +192,8 @@ public class CrawlResultSaver {
 				addReplayed(f, row.roles(), roles, failedNames);
 			}
 		}
+		log.info("탐침 엔진이 있다고 적은 것={} JSON 응답으로 확인한 API={}",
+				result.replay().probes().stream().filter(probe -> Boolean.TRUE.equals(probe.exists())).count(), confirmed.size());
 		return List.copyOf(found.values());
 	}
 
