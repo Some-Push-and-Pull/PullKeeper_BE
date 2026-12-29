@@ -5,7 +5,7 @@
 ## 한눈에 보기
 
 - 공통 코드, DB, 프로젝트 예시, 크롤러 실행까지 돌아간다. 나머지 모듈은 자리만 있다.
-- **로그인은 만드는 중이다.** 토큰을 확인하는 필터, 회원가입, 로그인, 토큰 다시 받기, 로그아웃까지 있다. 다 만들 때까지 토큰이 없는 요청은 "개발용 회원"이 보낸 것으로 본다.
+- **로그인은 만드는 중이다.** 토큰을 확인하는 필터, 회원가입, 로그인, 토큰 다시 받기, 로그아웃, 내 정보, 아이디 찾기까지 있다. 다 만들 때까지 토큰이 없는 요청은 "개발용 회원"이 보낸 것으로 본다.
 - 기준 문서는 기능명세서 v8.2, 개발 명세서 v8.3, ERD v0.16이다. 이름 PullKeeper는 아직 확정이 아니다.
 
 ## 공통 항목
@@ -37,6 +37,7 @@
 | 엔티티 | 23개. 주인 모듈에 있고 다른 테이블은 번호(Long)로만 가리킨다 | 모듈마다 `entity` |
 | 비밀값 | `node scripts/init-env.mjs`가 만든다. `.env`는 올리지 않는다 | `.env.example`, `scripts` |
 | MySQL, Redis | Docker로 켠다. Redis에는 로그인 실패 횟수와 잠금, refresh token을 둔다. Redis가 꺼져 있으면 로그인이 안 된다 | `docker-compose.yml` |
+| 메일 | `BackgroundMailer.send`로 보낸다. 응답한 뒤에 나가고, 실패해도 로그에만 남는다. 로컬에서는 Mailpit이 받아 실제로 나가지 않는다 | `common/mail` |
 | 테스트 | 임시 MySQL로 도는 테스트 6개 | `PullKeeperFlowTest` |
 
 ### 화면 (PullKeeper_FE 레포의 `src`)
@@ -102,7 +103,7 @@
 
 필요한 것: Docker Desktop, Java 17 이상, Node 20.19 이상이나 22.12 이상. Maven은 깔지 않아도 된다.
 
-레포 맨 위에서 비밀값을 만들고 MySQL과 Redis를 켠다.
+레포 맨 위에서 비밀값을 만들고 MySQL, Redis, 메일 확인 도구를 켠다.
 
 ```powershell
 node scripts/init-env.mjs
@@ -123,6 +124,7 @@ cd backend
 | http://localhost:5174 | 화면 (PullKeeper_FE를 켰을 때). 로그인이 아직 없어 바로 프로젝트 목록이 열린다 |
 | http://localhost:8090/api/swagger-ui.html | API 문서 (Swagger) |
 | localhost:3307 | MySQL. 사용자와 DB 이름은 `pullkeeper`, 비밀번호는 `.env`에 있다 |
+| http://localhost:8025 | 서버가 보낸 메일 (Mailpit). `docker compose up -d --wait`로 함께 켜진다 |
 
 포트가 겹치거나 윈도우가 막아 둔 포트라는 오류(`ports are not available`)가 나면 `.env`에서 바꾸고 다시 켠다. 데이터를 모두 지우고 처음부터 하려면 `docker compose down -v`를 쓴다.
 `.env`를 새로 만들면 예전 DB의 비밀번호와 맞지 않으므로 그때도 이 명령을 먼저 쓴다.

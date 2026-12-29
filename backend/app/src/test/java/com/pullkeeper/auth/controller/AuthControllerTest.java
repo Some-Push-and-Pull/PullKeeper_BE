@@ -3,11 +3,13 @@ package com.pullkeeper.auth.controller;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 import com.pullkeeper.auth.dto.LoginRequest;
 import com.pullkeeper.auth.dto.TokenResponse;
+import com.pullkeeper.auth.service.AccountRecoveryService;
 import com.pullkeeper.auth.service.AuthService;
 import com.pullkeeper.auth.service.IssuedTokens;
 import com.pullkeeper.common.exception.BusinessException;
@@ -33,7 +35,9 @@ class AuthControllerTest {
 	private static final String TOKENS_BODY = "{\"data\":{\"accessToken\":\"dummy-access\",\"displayName\":\"tester01\"}}";
 
 	private final AuthService service = mock(AuthService.class);
-	private final MockMvc mvc = MockMvcBuilders.standaloneSetup(new AuthController(service, new RefreshTokenCookie(true)))
+	private final AccountRecoveryService recovery = mock(AccountRecoveryService.class);
+	private final MockMvc mvc = MockMvcBuilders
+			.standaloneSetup(new AuthController(service, recovery, new RefreshTokenCookie(true)))
 			.setControllerAdvice(new GlobalExceptionHandler()).build();
 
 	private MockHttpServletResponse send(MockHttpServletRequestBuilder request) throws Exception {
@@ -92,6 +96,29 @@ class AuthControllerTest {
 		verify(service).logout("old-refresh");
 
 		assertResponse(send(post("/api/auth/logout")), 200, "{\"data\":null}", "", 0);
+	}
+
+	private void assertFindId(String email, int status, String body) throws Exception {
+		MockHttpServletResponse response = send(post("/api/auth/find-id").contentType(MediaType.APPLICATION_JSON)
+				.content("{\"email\":\"" + email + "\"}"));
+		assertThat(response.getStatus()).isEqualTo(status);
+		assertThat(response.getContentAsString(StandardCharsets.UTF_8)).isEqualTo(body);
+	}
+
+	@Test
+	@DisplayName("AUTH-006: 이메일을 가입할 때와 같게 맞춰 넘기고, 202와 빈 본문만 준다")
+	void findId() throws Exception {
+		assertFindId(" Tester@Example.com ", 202, "{\"data\":null}");
+		verify(recovery).sendLoginId("tester@example.com");
+	}
+
+	@Test
+	@DisplayName("AUTH-006: 이메일이 비었거나 형식이 틀리면 400이고 메일을 보내지 않는다")
+	void findIdRejectsInvalidEmail() throws Exception {
+		String body = "{\"error\":{\"code\":\"VALIDATION_ERROR\",\"message\":\"email: %s\"}}";
+		assertFindId("tester", 400, body.formatted("이메일 주소를 확인하세요."));
+		assertFindId("", 400, body.formatted("이메일을 입력하세요."));
+		verifyNoMoreInteractions(recovery);
 	}
 
 	@Test
