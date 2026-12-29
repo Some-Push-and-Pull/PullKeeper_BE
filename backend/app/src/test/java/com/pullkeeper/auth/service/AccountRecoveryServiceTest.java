@@ -63,6 +63,16 @@ class AccountRecoveryServiceTest {
 	}
 
 	@Test
+	@DisplayName("안 보이는 글자를 끼운 이메일로 회원이 찾아져도, 가입한 주소와 다르면 보내지 않는다")
+	void sendsOnlyToExactEmail() {
+		Supplier<Optional<Mail>> mail = requested();
+		when(users.findByEmail(EMAIL)).thenReturn(
+				Optional.of(User.builder().loginId("tester01").email("tes\u200bter@example.com").build()));
+
+		assertThat(mail.get()).isEmpty();
+	}
+
+	@Test
 	@DisplayName("횟수를 넘으면 오류 없이 끝나고 메일을 보내지 않는다")
 	void stopsOverLimit() {
 		when(limit.tryAcquire(MailLimitService.Purpose.FIND_ID, EMAIL)).thenReturn(false);
