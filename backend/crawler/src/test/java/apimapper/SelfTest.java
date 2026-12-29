@@ -153,7 +153,8 @@ public class SelfTest {
             calls.add(who + " " + x.getRequestMethod() + " " + p); x.getResponseHeaders().add("content-type", "text/html; charset=utf-8");
             String to = null; int st = 200; String b = "<main><h1>" + p + "</h1><p>" + who + " 화면 내용</p></main>";
             String form = "<form method=post action=" + login + "><input name=user><input type=password name=pw><button type=submit>로그인</button></form><script>fetch('/api/captcha')</script>";
-            if (p.startsWith("/api/")) b = "{}";
+            if (p.equals("/api/home")) b = "가".repeat(30000);
+            else if (p.startsWith("/api/")) b = "{}";
             else if (p.equals(login)) {
                 if (x.getRequestMethod().equals("POST")) { String f = new String(x.getRequestBody().readAllBytes()); x.getResponseHeaders().add("set-cookie", "token=" + (f.contains("admin") ? "admin" : "staff") + "; Path=/"); to = "/"; }
                 else if (!who.isEmpty()) to = "/";
@@ -200,10 +201,55 @@ public class SelfTest {
         // 새로 연 화면에도 안전 모드와 제외 범위를 적용한다. 막은 요청은 load 로 남고, 역할이 쓰는 API 로 세지 않는다
         eq(calls.stream().anyMatch(x -> x.contains("/ex/") || x.contains("/api/save")), false);
         var held = Main.exchanges.stream().filter(x -> x.role.equals("staff") && x.url.endsWith("/api/save")).findFirst().get(); eq(held.action, "load"); eq(held.blockReason, Guard.SAFE_MODE); eq(held.forced, true);
+        // 응답을 받은 요청에는 시간과 크기가 모두 있고, 막은 요청에는 없다. 잘라도 원래 크기를 적는다
+        var saved = Util.M.readTree(c.out.resolve("03-exchanges.json").toFile()); int sent = 0;
+        for (var x : saved) { boolean got = x.path("status").asInt() > 0; if (got) sent++; for (String k : List.of("timeMs", "resSizeBytes", "resTruncated")) eq(x.path("url").asText() + " " + k + " " + x.has(k), x.path("url").asText() + " " + k + " " + got); if (got) eq(x.path("timeMs").asInt() < 60000, true); }
+        eq(sent > 3, true); eq(held.timeMs, null); var home = Main.exchanges.stream().filter(x -> x.url.endsWith("/api/home")).findFirst().get(); eq(home.resSizeBytes, 90000); eq(home.resTruncated, true); eq(home.resBody.length() < 20020, true);
+        eq(Main.exchanges.stream().filter(x -> x.url.endsWith("/api/captcha")).allMatch(x -> x.resSizeBytes == 2 && !x.resTruncated), true);
+        // 로그인 요청은 로그인 화면의 login 으로 적는다. 다른 요청은 login 이 아니다
+        eq(Main.exchanges.stream().filter(x -> "login".equals(x.action)).map(x -> x.role + " " + x.method + " " + x.page).collect(java.util.stream.Collectors.toCollection(TreeSet::new)), new TreeSet<>(List.of("admin POST " + login, "staff POST " + login)));
+        eq(Main.exchanges.stream().filter(x -> x.method.equals("POST") && x.url.endsWith(login)).allMatch(x -> "login".equals(x.action)), true);
+        var sample = Normalize.buildInventory(List.of(home)).get(0).samples.get(0); eq(List.of(sample.ts, sample.timeMs, sample.resSizeBytes, sample.resTruncated), List.of(home.ts, home.timeMs, 90000, true));
         eq(Util.M.readTree(c.out.resolve("status-404.json").toFile()).size(), 3);
         String crawls = java.nio.file.Files.readString(c.out.resolve("03-crawls.json")); eq(crawls.contains("looks") || crawls.contains("shotAt") || crawls.contains("blank"), false);
         Guard.active = null; s.stop(0);
         System.out.println("ok 안 연 화면을 열어 진입 판정 (로그인 " + login + ")");
+    }
+
+    /** 탐침 한 줄. r: 역할=결과 코드(뒤에 ! 가 있으면 없는 주소와 다르게 답함) */
+    static Model.ProbeRow probe(boolean dictionary, String... r) {
+        var p = new Model.ProbeRow(); p.url = "http://h/last"; boolean hit = false;
+        for (String s : r) {
+            String[] kv = s.split("="); var c = new Model.Cell(); c.differs = kv[1].endsWith("!"); c.status = Integer.valueOf(kv[1].replace("!", "")); c.result = Replay.classify(res(c.status, ""), null); p.roles.put(kv[0], c);
+            if (c.differs && !Replay.ABSENT.contains(c.result)) hit = true;
+            for (String u : List.of("http://h/first", "http://h/last")) { var x = new Model.Exchange(); x.role = kv[0]; x.status = c.status; x.url = u; p.calls.add(x); }
+        }
+        Replay.decide(p, hit, dictionary); return p;
+    }
+    static void replay() throws Exception {
+        java.util.function.Function<Model.ProbeRow, String> v = p -> p.exists + " " + p.inconclusive;
+        eq(v.apply(probe(false, "a=200!", "b=401")), "true null"); eq(v.apply(probe(false, "a=400!", "b=500!")), "true null"); eq(v.apply(probe(false, "a=403!")), "true null");
+        eq(v.apply(probe(false, "a=500!", "b=401")), "false true"); eq(v.apply(probe(false, "a=401", "b=401")), "false true"); eq(v.apply(probe(false, "a=500!", "b=404")), "false true");
+        eq(v.apply(probe(false, "a=404", "b=401")), "false null"); eq(v.apply(probe(false, "a=404")), "false null"); eq(v.apply(probe(true, "a=401", "b=401")), "false null"); eq(v.apply(probe(true, "a=500!")), "false true");
+        // 확인된 API 는 역할별 404 와 500번대도 남긴다. 마지막에 고른 주소로 보낸 것만
+        java.util.function.Function<Model.ProbeRow, List<String>> kept = p -> Replay.proven(p).stream().map(x -> x.role + x.status + x.url.substring(8)).toList();
+        eq(kept.apply(probe(false, "a=200!", "b=404", "c=500")), List.of("a200/first", "a200/last", "b404/last", "c500/last")); eq(kept.apply(probe(false, "a=500!")), List.of());
+        var own = probe(false, "a=200!", "b=404"); own.roles.get("b").url = "http://h/first"; eq(kept.apply(own), List.of("a200/first", "a200/last", "b404/first"));
+
+        // 다시 부른 요청과 응답을 남기고, 토큰과 쿠키는 가린다
+        String token = "Bearer eyJhbGciOiJIUzI1NiJ9.abcdef", big = "나".repeat(25000);
+        var s = srv(x -> { boolean ok = x.getRequestHeaders().getFirst("authorization") != null; x.getResponseHeaders().add("content-type", "application/json"); x.getResponseHeaders().add("set-cookie", "sid=very-long-session-value-123456"); send(x, ok ? 200 : 403, ok ? big : "{}"); });
+        Cfg c = new Cfg(); c.target = "http://127.0.0.1:" + s.getAddress().getPort() + "/"; c.scope = List.of("127.0.0.1"); c.replay.tamperHeaders = false; Guard.active = c;
+        for (String n : List.of("anon", "admin")) { var r = new Cfg.Role(); r.name = n; r.level = n.equals("admin") ? 2 : 0; c.roles.add(r); }
+        var auth = new Replay.AuthInfo(); auth.authorization = token; auth.extra.put("x-csrf-token", "csrf-0123456789-0123456789");
+        var x = new Model.Exchange(); x.role = "admin"; x.page = "/"; x.action = "load"; x.method = "GET"; x.url = c.target + "api/a"; x.status = 200; x.resBody = "{}"; x.reqHeaders = Map.of("accept", "application/json");
+        var row = new Replay(c, c.roles, Map.of("admin", auth)).run(Normalize.buildInventory(List.of(x)), List.of()).results.get(0);
+        var ad = row.roles.get("admin"); var an = row.roles.get("anon");
+        eq(ad.reqHeaders.get("authorization"), token.substring(0, 18) + "…"); eq(ad.reqHeaders.get("x-csrf-token"), "csrf-0123456789-01…"); eq(ad.resHeaders.get("set-cookie"), "sid=very-long-sess…"); eq(ad.url, x.url); eq(ad.reqHeaders.get("accept"), "application/json");
+        eq(ad.resSizeBytes, 75000); eq(ad.resTruncated, true); eq(ad.resBody.startsWith("나"), true); eq(an.status, 403); eq(an.resBody, "{}"); eq(an.resSizeBytes, 2); eq(an.resTruncated, false); eq(an.timeMs >= 0 && an.ts > 0, true);
+        String json = Util.OUT.writeValueAsString(row); eq(json.contains("bodySample") || json.contains(token), false);
+        Guard.active = null; s.stop(0);
+        System.out.println("ok 재호출과 탐침 결과에 남기는 값");
     }
 
     public static void main(String[] a) throws Exception {
@@ -220,7 +266,7 @@ public class SelfTest {
         mask();
         stack();
         access();
-        screens("/login"); screens("/signin");
+        replay(); screens("/login"); screens("/signin");
 
         AtomicInteger hits = new AtomicInteger();
         var out = srv(x -> { hits.incrementAndGet(); send(x, 200, "outside"); });
