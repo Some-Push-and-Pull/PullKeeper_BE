@@ -1,4 +1,4 @@
-# 로컬 개발용 MySQL과 Redis. 서버와 화면은 도커가 아니라 직접 켠다 (HANDOFF.md 참고)
+# 로컬 개발용 MySQL, Redis, 메일 확인 도구. 서버와 화면은 도커가 아니라 직접 켠다 (HANDOFF.md 참고)
 name: pullkeeper
 services:
   mysql:
@@ -27,6 +27,10 @@ services:
       test: ["CMD", "redis-cli", "ping"]
       interval: 3s
       retries: 20
+  # 아이디, 비밀번호 찾기 메일(1.1.4, 1.1.5)을 실제로 보내지 않고 http://localhost:8025 에 보여 준다
+  mailpit:
+    image: axllent/mailpit:v1.34
+    ports: ["127.0.0.1:${MAIL_PORT:-1025}:1025", "127.0.0.1:${MAIL_UI_PORT:-8025}:8025"]
 volumes:
   mysql-data:
   redis-data:

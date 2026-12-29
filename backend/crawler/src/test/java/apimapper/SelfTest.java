@@ -278,7 +278,7 @@ public class SelfTest {
         eq(kept.apply(probe(false, "a=200!", "b=404", "c=500")), List.of("a200/first", "a200/last", "b404/last", "c500/last")); eq(kept.apply(probe(false, "a=500!")), List.of());
         var own = probe(false, "a=200!", "b=404"); own.roles.get("b").url = "http://h/first"; eq(kept.apply(own), List.of("a200/first", "a200/last", "b404/first"));
 
-        // 다시 부른 요청과 응답을 남기고, 토큰과 쿠키는 가린다
+        // 다시 부른 요청과 응답을 남기고, 토큰과 쿠키는 자르지 않는다
         String token = "Bearer eyJhbGciOiJIUzI1NiJ9.abcdef", big = "나".repeat(25000);
         var s = srv(x -> { boolean ok = x.getRequestHeaders().getFirst("authorization") != null; x.getResponseHeaders().add("content-type", "application/json"); x.getResponseHeaders().add("set-cookie", "sid=very-long-session-value-123456"); send(x, ok ? 200 : 403, ok ? big : "{}"); });
         Cfg c = new Cfg(); c.target = "http://127.0.0.1:" + s.getAddress().getPort() + "/"; c.scope = List.of("127.0.0.1"); c.replay.tamperHeaders = false; Guard.active = c;
@@ -287,11 +287,24 @@ public class SelfTest {
         var x = new Model.Exchange(); x.role = "admin"; x.page = "/"; x.action = "load"; x.method = "GET"; x.url = c.target + "api/a"; x.status = 200; x.resBody = "{}"; x.reqHeaders = Map.of("accept", "application/json");
         var row = new Replay(c, c.roles, Map.of("admin", auth)).run(Normalize.buildInventory(List.of(x)), List.of()).results.get(0);
         var ad = row.roles.get("admin"); var an = row.roles.get("anon");
-        eq(ad.reqHeaders.get("authorization"), token.substring(0, 18) + "…"); eq(ad.reqHeaders.get("x-csrf-token"), "csrf-0123456789-01…"); eq(ad.resHeaders.get("set-cookie"), "sid=very-long-sess…"); eq(ad.url, x.url); eq(ad.reqHeaders.get("accept"), "application/json");
+        eq(ad.reqHeaders.get("authorization"), token); eq(ad.reqHeaders.get("x-csrf-token"), "csrf-0123456789-0123456789"); eq(ad.resHeaders.get("set-cookie"), "sid=very-long-session-value-123456"); eq(ad.url, x.url); eq(ad.reqHeaders.get("accept"), "application/json");
         eq(ad.resSizeBytes, 75000); eq(ad.resTruncated, true); eq(ad.resBody.startsWith("나"), true); eq(an.status, 403); eq(an.resBody, "{}"); eq(an.resSizeBytes, 2); eq(an.resTruncated, false); eq(an.timeMs >= 0 && an.ts > 0, true);
-        String json = Util.OUT.writeValueAsString(row); eq(json.contains("bodySample") || json.contains(token), false);
+        String json = Util.OUT.writeValueAsString(row); eq(json.contains("bodySample"), false); eq(json.contains(token), true);
         Guard.active = null; s.stop(0);
         System.out.println("ok 재호출과 탐침 결과에 남기는 값");
+
+        // 첫 주소에서 401 이나 500 만 와도 다른 값으로 채운 주소를 더 불러 본다
+        for (int bad : List.of(404, 500)) for (boolean own2 : List.of(false, true)) {
+            var s2 = srv(e -> { boolean in = e.getRequestHeaders().getFirst("authorization") != null; String u = e.getRequestURI().getPath(); e.getResponseHeaders().add("content-type", "application/json");
+                send(e, u.equals("/api/docs/7") ? in ? 200 : 401 : u.equals("/api/docs/1") ? in ? bad : 401 : 404, "{}"); });
+            c.target = "http://127.0.0.1:" + s2.getAddress().getPort() + "/"; Guard.active = c;
+            var cand = new Model.Candidate(); cand.template = "/api/docs/{id}"; cand.source = "js-bundle"; cand.url = c.target + "api/docs/1";
+            if (own2) cand.roleUrls.put("admin", c.target + "api/docs/7"); else cand.altUrls = List.of(c.target + "api/docs/7");
+            var p = new Replay(c, c.roles, Map.of("admin", auth)).run(List.of(), List.of(cand)).probes.get(0);
+            eq(v.apply(p), "true null"); eq(p.roles.get("admin").status, 200);
+            Guard.active = null; s2.stop(0);
+        }
+        System.out.println("ok 401 이나 500 이 먼저 와도 다른 주소로 확인");
     }
 
     public static void main(String[] a) throws Exception {
