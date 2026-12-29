@@ -5,15 +5,18 @@ import com.pullkeeper.auth.dto.SignupRequest;
 import com.pullkeeper.auth.dto.TokenResponse;
 import com.pullkeeper.auth.service.AuthService;
 import com.pullkeeper.auth.service.IssuedTokens;
+import com.pullkeeper.common.exception.BusinessException;
 import com.pullkeeper.common.response.ApiResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.CookieValue;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -43,7 +46,37 @@ public class AuthController {
 	@PostMapping("/login")
 	public ResponseEntity<ApiResponse<TokenResponse>> login(@Valid @RequestBody LoginRequest request,
 			HttpServletRequest servletRequest) {
-		IssuedTokens tokens = authService.login(request);
+		return withCookie(servletRequest, authService.login(request));
+	}
+
+	/** 쿠키가 없거나, 만료됐거나, 이미 쓴 토큰이면 401과 함께 쿠키도 지움 */
+	@Operation(summary = "AUTH-003 토큰 다시 받기")
+	@PostMapping("/refresh")
+	public ResponseEntity<ApiResponse<TokenResponse>> refresh(
+			@CookieValue(name = RefreshTokenCookie.NAME, required = false) String refreshToken,
+			HttpServletRequest servletRequest, HttpServletResponse servletResponse) {
+		try {
+			return withCookie(servletRequest, authService.refresh(refreshToken));
+		} catch (BusinessException e) {
+			servletResponse.setHeader(HttpHeaders.SET_COOKIE, refreshTokenCookie.clear(servletRequest).toString());
+			throw e;
+		}
+	}
+
+	/** access token이 만료됐거나 쿠키가 없어도 성공으로 답함 */
+	@Operation(summary = "AUTH-004 로그아웃")
+	@PostMapping("/logout")
+	public ResponseEntity<ApiResponse<Void>> logout(
+			@CookieValue(name = RefreshTokenCookie.NAME, required = false) String refreshToken,
+			HttpServletRequest servletRequest) {
+		authService.logout(refreshToken);
+		return ResponseEntity.ok()
+				.header(HttpHeaders.SET_COOKIE, refreshTokenCookie.clear(servletRequest).toString())
+				.body(ApiResponse.empty());
+	}
+
+	private ResponseEntity<ApiResponse<TokenResponse>> withCookie(HttpServletRequest servletRequest,
+			IssuedTokens tokens) {
 		return ResponseEntity.ok()
 				.header(HttpHeaders.SET_COOKIE,
 						refreshTokenCookie.issue(servletRequest, tokens.refreshToken()).toString())

@@ -2,39 +2,96 @@ package com.pullkeeper.auth.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 import com.pullkeeper.auth.dto.LoginRequest;
 import com.pullkeeper.auth.dto.TokenResponse;
 import com.pullkeeper.auth.service.AuthService;
 import com.pullkeeper.auth.service.IssuedTokens;
-import com.pullkeeper.common.response.ApiResponse;
+import com.pullkeeper.common.exception.BusinessException;
+import com.pullkeeper.common.exception.CommonErrorCode;
+import com.pullkeeper.common.exception.GlobalExceptionHandler;
+import jakarta.servlet.http.Cookie;
+import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.ResponseEntity;
+import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+/** 스프링 서버와 DB 없이, 응답 본문과 쿠키만 확인 */
 class AuthControllerTest {
 
+	private static final IssuedTokens TOKENS =
+			new IssuedTokens(new TokenResponse("dummy-access", "tester01"), "new-refresh");
+	private static final String TOKENS_BODY = "{\"data\":{\"accessToken\":\"dummy-access\",\"displayName\":\"tester01\"}}";
+
+	private final AuthService service = mock(AuthService.class);
+	private final MockMvc mvc = MockMvcBuilders.standaloneSetup(new AuthController(service, new RefreshTokenCookie(true)))
+			.setControllerAdvice(new GlobalExceptionHandler()).build();
+
+	private MockHttpServletResponse send(MockHttpServletRequestBuilder request) throws Exception {
+		return mvc.perform(request.contextPath("/api")).andReturn().getResponse();
+	}
+
+	private static void assertResponse(MockHttpServletResponse response, int status, String body, String cookieValue,
+			int maxAge) throws Exception {
+		assertThat(response.getStatus()).isEqualTo(status);
+		assertThat(response.getContentAsString(StandardCharsets.UTF_8)).isEqualTo(body);
+		assertThat(response.getHeaders(HttpHeaders.SET_COOKIE)).hasSize(1);
+		Cookie cookie = response.getCookie("pk_refresh");
+		assertThat(cookie.getValue()).isEqualTo(cookieValue);
+		assertThat(cookie.getMaxAge()).isEqualTo(maxAge);
+		assertThat(cookie.getPath()).isEqualTo("/api/auth");
+		assertThat(cookie.isHttpOnly()).isTrue();
+		assertThat(cookie.getSecure()).isTrue();
+		assertThat(cookie.getAttribute("SameSite")).isEqualTo("Strict");
+	}
+
 	@Test
-	@DisplayName("access token은 본문으로, refresh token은 쿠키로만 내려 준다")
-	void refreshTokenOnlyInCookie() {
-		LoginRequest request = new LoginRequest("tester01", "Dummy-pass-01");
-		TokenResponse body = new TokenResponse("dummy-access", "tester01");
-		AuthService service = mock(AuthService.class);
-		when(service.login(request)).thenReturn(new IssuedTokens(body, "dummy-refresh"));
-		MockHttpServletRequest servletRequest = new MockHttpServletRequest();
-		servletRequest.setContextPath("/api");
+	@DisplayName("로그인하면 access token은 본문으로, refresh token은 쿠키로만 내려 준다")
+	void login() throws Exception {
+		when(service.login(new LoginRequest("tester01", "Dummy-pass-01"))).thenReturn(TOKENS);
 
-		ResponseEntity<ApiResponse<TokenResponse>> response =
-				new AuthController(service, new RefreshTokenCookie(true)).login(request, servletRequest);
+		assertResponse(send(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
+				.content("{\"loginId\":\"tester01\",\"password\":\"Dummy-pass-01\"}")), 200, TOKENS_BODY, "new-refresh",
+				1_209_600);
+	}
 
-		assertThat(response.getStatusCode().value()).isEqualTo(200);
-		assertThat(response.getBody()).isEqualTo(ApiResponse.ok(body));
-		assertThat(response.getHeaders().getFirst(HttpHeaders.SET_COOKIE).split("; "))
-				.contains("pk_refresh=dummy-refresh", "Path=/api/auth", "Max-Age=1209600", "Secure", "HttpOnly",
-						"SameSite=Strict");
+	@Test
+	@DisplayName("토큰을 다시 받으면 새 access token과 새 쿠키가 나간다")
+	void refresh() throws Exception {
+		when(service.refresh("old-refresh")).thenReturn(TOKENS);
+
+		assertResponse(send(post("/api/auth/refresh").cookie(new Cookie("pk_refresh", "old-refresh"))), 200, TOKENS_BODY,
+				"new-refresh", 1_209_600);
+	}
+
+	@Test
+	@DisplayName("다시 받지 못하면 401이고 쿠키도 지운다. 쿠키가 없어도 같다")
+	void refreshFailureClearsCookie() throws Exception {
+		when(service.refresh("used-refresh")).thenThrow(new BusinessException(CommonErrorCode.UNAUTHORIZED));
+		when(service.refresh(null)).thenThrow(new BusinessException(CommonErrorCode.UNAUTHORIZED));
+		String body = "{\"error\":{\"code\":\"UNAUTHORIZED\",\"message\":\"로그인이 필요합니다.\"}}";
+
+		assertResponse(send(post("/api/auth/refresh").cookie(new Cookie("pk_refresh", "used-refresh"))), 401, body, "", 0);
+		assertResponse(send(post("/api/auth/refresh")), 401, body, "", 0);
+	}
+
+	@Test
+	@DisplayName("로그아웃하면 토큰을 폐기하고 쿠키를 지운다. 쿠키가 없어도 200이다")
+	void logout() throws Exception {
+		assertResponse(send(post("/api/auth/logout").cookie(new Cookie("pk_refresh", "old-refresh"))), 200,
+				"{\"data\":null}", "", 0);
+		verify(service).logout("old-refresh");
+
+		assertResponse(send(post("/api/auth/logout")), 200, "{\"data\":null}", "", 0);
 	}
 
 	@Test

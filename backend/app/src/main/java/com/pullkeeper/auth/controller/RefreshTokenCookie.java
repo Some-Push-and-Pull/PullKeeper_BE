@@ -2,6 +2,7 @@ package com.pullkeeper.auth.controller;
 
 import com.pullkeeper.auth.service.RefreshTokenStore;
 import jakarta.servlet.http.HttpServletRequest;
+import java.time.Duration;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseCookie;
 import org.springframework.stereotype.Component;
@@ -20,12 +21,21 @@ class RefreshTokenCookie {
 	}
 
 	ResponseCookie issue(HttpServletRequest request, String refreshToken) {
-		return ResponseCookie.from(NAME, refreshToken)
+		return build(request, refreshToken, RefreshTokenStore.LIFETIME);
+	}
+
+	/** 브라우저의 쿠키를 지움. 만들 때와 경로가 같아야 지워짐 */
+	ResponseCookie clear(HttpServletRequest request) {
+		return build(request, "", Duration.ZERO);
+	}
+
+	private ResponseCookie build(HttpServletRequest request, String value, Duration maxAge) {
+		return ResponseCookie.from(NAME, value)
 				.httpOnly(true)
 				.secure(secure)
 				.sameSite("Strict")
 				.path(request.getContextPath() + "/auth")
-				.maxAge(RefreshTokenStore.LIFETIME)
+				.maxAge(maxAge)
 				.build();
 	}
 }
