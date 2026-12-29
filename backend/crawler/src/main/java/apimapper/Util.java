@@ -110,6 +110,8 @@ public final class Util {
         } catch (Exception e) { /* */ }
         return truncate(s, 20000);
     }
+    /** 결과 파일에 담는 응답 본문의 최대 글자 수 */
+    static final int MAX_BODY = 20000;
     static String truncate(String s, int n) { return s == null || s.length() <= n ? s : s.substring(0, n) + "…(+" + (s.length() - n) + ")"; }
     static String cut(String s, int n) { return s == null ? "" : s.length() > n ? s.substring(0, n) : s; }
 
@@ -214,7 +216,7 @@ public final class Util {
     static Guard.Who scopeGuard(BrowserContext c, Cfg cfg) {
         trackNet(c, cfg);
         Guard.Who who = Guard.who(c);
-        // 범위 안 주소가 서버 리다이렉트로 밖이나 제외 범위를 가리키면 따라가기 전에 막는다. 막으면 빈 화면을 주고 원래 상태 코드는 x-apimapper-status 에 남긴다
+        // 범위 안 주소가 서버 리다이렉트로 밖이나 제외 범위를 가리키면 따라가기 전에 막는다. 막으면 빈 화면을 주고 원래 상태 코드와 크기는 x-apimapper-status, x-apimapper-size 에 남긴다
         c.route((String u) -> isHttp(u) && inScope(u, cfg.scope) && !isAsset(u) && !isPolling(u), route -> {
             Request req = route.request();
             boolean step = !cfg.excluded.isEmpty();
@@ -225,12 +227,12 @@ public final class Util {
                 String dest = loc != null && resp.status() >= 300 && resp.status() < 400 ? U.of(loc, req.url()).href() : null;
                 if (dest != null && isHttp(dest) && (!inScope(dest, cfg.scope) || Guard.excluded(dest, cfg))) {
                     if (!inScope(dest, cfg.scope)) Progress.blocked("GET", dest); else who.onRedirect.accept(dest);
-                    route.fulfill(new Route.FulfillOptions().setStatus(200).setContentType("text/html").setBody("").setHeaders(Map.of("location", loc, "x-apimapper-status", String.valueOf(resp.status()))));
+                    route.fulfill(new Route.FulfillOptions().setStatus(200).setContentType("text/html").setBody("").setHeaders(Map.of("location", loc, "x-apimapper-status", String.valueOf(resp.status()), "x-apimapper-size", String.valueOf(resp.body().length))));
                     return;
                 }
                 if (step && dest != null && isHttp(dest) && resp.status() != 307 && resp.status() != 308) {
                     // 브라우저가 알아서 따라가는 리다이렉트는 검사할 수 없다. 화면이 직접 옮겨 가게 해서 한 번씩 검사한다
-                    Map<String, String> h = new LinkedHashMap<>(resp.headers()); h.keySet().removeIf(k -> k.matches("location|content-.*|transfer-encoding")); h.put("x-apimapper-status", String.valueOf(resp.status())); h.put(HOP, "1");
+                    Map<String, String> h = new LinkedHashMap<>(resp.headers()); h.keySet().removeIf(k -> k.matches("location|content-.*|transfer-encoding")); h.put("x-apimapper-status", String.valueOf(resp.status())); h.put("x-apimapper-size", String.valueOf(resp.body().length)); h.put(HOP, "1");
                     route.fulfill(new Route.FulfillOptions().setStatus(200).setContentType("text/html").setHeaders(h).setBody("<script>location.replace(" + M.writeValueAsString(dest).replace("<", "\\u003c") + ")</script>"));
                     return;
                 }
@@ -260,7 +262,10 @@ public final class Util {
         return HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).followRedirects(r).connectTimeout(Duration.ofSeconds(8))
                 .executor(Executors.newCachedThreadPool(x -> { Thread t = new Thread(x, "http"); t.setDaemon(true); return t; })).build();
     }
-    record Res(int status, Map<String, List<String>> headers, String body) {
+    /** timeMs, size: 걸린 시간과 응답 크기(바이트). 응답이 없으면 null */
+    record Res(int status, Map<String, List<String>> headers, String body, Integer timeMs, Integer size) {
+        Res(int status, Map<String, List<String>> headers, String body) { this(status, headers, body, null, null); }
+        Map<String, String> flat() { Map<String, String> m = new LinkedHashMap<>(); headers.forEach((k, v) -> m.put(k, String.join(", ", v))); return m; }
         String h(String k) { return headers.entrySet().stream().filter(e -> e.getKey().equalsIgnoreCase(k)).map(e -> String.join(", ", e.getValue())).findFirst().orElse(null); }
         String ct() { String c = h("content-type"); return c == null ? "" : c; }
     }
@@ -275,14 +280,14 @@ public final class Util {
         }
     }
     private static Res once(HttpClient c, String method, String url, Map<String, String> headers, String body, int timeoutMs) {
-        CompletableFuture<HttpResponse<byte[]>> f = null;
+        CompletableFuture<HttpResponse<byte[]>> f = null; long t0 = System.nanoTime();
         try {
             var b = HttpRequest.newBuilder(U.uri(url)).timeout(Duration.ofMillis(timeoutMs));
             for (var e : headers.entrySet()) try { b.setHeader(e.getKey(), e.getValue()); } catch (IllegalArgumentException x) { /* 보낼 수 없는 헤더 */ }
             b.method(method, READ.contains(method) || body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body));
             f = c.sendAsync(b.build(), HttpResponse.BodyHandlers.ofByteArray());
             var r = f.get(timeoutMs, TimeUnit.MILLISECONDS); // 끝나지 않는 스트림도 시간 안에 끊는다
-            return new Res(r.statusCode(), r.headers().map(), new String(r.body(), StandardCharsets.UTF_8));
+            return new Res(r.statusCode(), r.headers().map(), new String(r.body(), StandardCharsets.UTF_8), (int) ((System.nanoTime() - t0) / 1_000_000), r.body().length);
         } catch (Exception e) { if (f != null) f.cancel(true); return new Res(0, Map.of(), ""); }
     }
 

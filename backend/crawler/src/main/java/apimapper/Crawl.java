@@ -365,19 +365,36 @@ class Crawl {
     }
     /** 어느 화면의 어느 버튼에서 나온 요청인지는 '나가는 순간'의 동작으로 적는다 */
     final Map<Request, String[]> stamps = new WeakHashMap<>();
-    void stamp() { context.onRequest(r -> stamps.put(r, now())); }
+    void stamp() { context.onRequest(r -> stamps.put(r, now(r))); }
     /** 진입 판정 중에는 열려던 화면이 아니라 지금 보이는 화면으로 적는다. 다른 화면으로 넘어가면 그 화면이 부른 요청이라서다 */
-    private String[] now() { return new String[]{judging && isHttp(page.url()) ? pageKey(page.url()) : state.page, state.action}; }
+    private String[] now() { return new String[]{judging && isHttp(page.url()) ? pageKey(page.url()) : state.page, state.action, String.valueOf(System.currentTimeMillis())}; }
+    /** 로그인 단추를 눌러 나간 요청은 로그인 화면의 login 으로 적는다 */
+    private String[] now(Request r) {
+        String[] n = now(); String at = Guard.who(context).login && !READ.contains(r.method()) ? or(() -> r.frame().page().url(), "") : "";
+        if (isHttp(at) && cfg.loginPages.stream().anyMatch(p -> pageKey(p.url()).equals(pageKey(at)))) { n[0] = pageKey(at); n[1] = "login"; }
+        return n;
+    }
     Exchange exchange(Request req, Response res, String body) {
         Exchange x = new Exchange();
         String[] st = stamps.getOrDefault(req, now());
         x.role = role.name; x.page = st[0]; x.action = st[1]; x.method = req.method(); x.url = req.url(); x.resourceType = req.resourceType();
         x.reqHeaders = new LinkedHashMap<>(or(req::allHeaders, req.headers())); x.postData = bodyOf(req); x.ts = System.currentTimeMillis();
         if (res != null) {
-            x.status = res.status(); x.resHeaders = new LinkedHashMap<>(or(res::allHeaders, res.headers())); x.resBody = truncate(body, 20000);
+            x.status = res.status(); x.resHeaders = new LinkedHashMap<>(or(res::allHeaders, res.headers())); x.resBody = truncate(body, MAX_BODY);
+            x.timeMs = took(req, st[2]); x.resSizeBytes = size(req, res); x.resTruncated = body != null && body.length() > MAX_BODY;
             String os = res.headers().get("x-apimapper-status"); if (os != null && os.matches("[1-9]\\d*")) x.status = Integer.parseInt(os);
         }
         return x;
+    }
+    private static int took(Request req, String sent) {
+        var t = or(req::timing, null);
+        return (int) Math.max(0, t != null && t.startTime > 0 && t.responseEnd > 0 ? Math.round(t.responseEnd) : System.currentTimeMillis() - Long.parseLong(sent));
+    }
+    /** 자르기 전 응답 크기. 이동 응답처럼 본문을 읽을 수 없으면 서버가 적은 길이를 쓴다 */
+    private static Integer size(Request req, Response res) {
+        String own = res.headers().get("x-apimapper-size"), len = res.headers().get("content-length");
+        if (own != null) return Integer.valueOf(own);
+        return or(() -> res.body().length, len != null && len.matches("\\d{1,9}") ? Integer.valueOf(len) : or(() -> (int) req.sizes().responseBodySize, null));
     }
     static String bodyText(Response res) { return or(res::text, null); }
 
