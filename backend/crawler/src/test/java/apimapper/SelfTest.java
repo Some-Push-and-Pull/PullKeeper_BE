@@ -7,7 +7,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/** 자체 점검: 보내도 되는 요청인지, 비밀번호 가리기, 바뀐 버튼 찾기, 범위 밖 리다이렉트 차단, 늦은 응답의 동작 기록. 실행: java -cp ... apimapper.SelfTest */
+/** 자체 점검: 보내도 되는 요청인지, 비밀번호 가리기, 바뀐 버튼 찾기, 범위 밖 리다이렉트 차단, 늦은 응답의 동작 기록, 역할별 화면 진입 판정. 실행: java -cp ... apimapper.SelfTest */
 public class SelfTest {
     static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError(a + " != " + b); }
     static String sim(List<String> items, String t, boolean last) {
@@ -16,7 +16,7 @@ public class SelfTest {
         var r = Destructive.similar(l, "BUTTON||" + t + "|button#0", last); return r == null ? null : r.text;
     }
     static HttpServer srv(com.sun.net.httpserver.HttpHandler h) throws Exception { var s = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0); s.createContext("/", h); s.setExecutor(Executors.newCachedThreadPool(r -> { var t = new Thread(r); t.setDaemon(true); return t; })); s.start(); return s; }
-    static void send(com.sun.net.httpserver.HttpExchange x, int st, String b) throws java.io.IOException { byte[] d = b.getBytes(); x.sendResponseHeaders(st, d.length == 0 ? -1 : d.length); x.getResponseBody().write(d); x.close(); }
+    static void send(com.sun.net.httpserver.HttpExchange x, int st, String b) throws java.io.IOException { byte[] d = b.getBytes(java.nio.charset.StandardCharsets.UTF_8); x.sendResponseHeaders(st, d.length == 0 ? -1 : d.length); x.getResponseBody().write(d); x.close(); }
 
     static String why(Cfg c, Guard.Who w, String m, String u) { return Guard.why(c, w, m, u, null); }
     static void learn(Cfg c, String m, String u, String body, long at) { c.owned.learn(m, u, 200, body, null, at, at); }
@@ -100,6 +100,85 @@ public class SelfTest {
         System.out.println("ok 기술 스택 식별과 추가 요청 횟수");
     }
 
+    static ScreenAccess.Look look(String u, ScreenAccess.Kind k) { return new ScreenAccess.Look("http://h" + u, k, "이유", null); }
+    static Model.Summary seen(String role, ScreenAccess.Look... ls) {
+        var s = new Model.Summary(); s.role = role; s.ok = true; s.pagesVisited = Arrays.stream(ls).map(l -> Crawl.pageKey(l.url())).distinct().toList();
+        s.notFound = Arrays.stream(ls).filter(l -> l.kind() == ScreenAccess.Kind.MISSING).map(l -> Crawl.pageKey(l.url())).toList();
+        for (var l : ls) { ScreenAccess.add(s, ScreenAccess.of(l.url()), l); if (l.kind() == ScreenAccess.Kind.OPEN) s.screens.put(Crawl.pageKey(l.url()), "x.jpg"); }
+        return s;
+    }
+    static String cells(List<Model.Access> l, String t) { return String.join(",", l.stream().filter(a -> a.template.equals(t)).map(a -> a.role + "=" + a.access + (a.isEstimated ? "?" : "")).toList()); }
+    static void access() {
+        var O = ScreenAccess.Kind.OPEN; var N = ScreenAccess.Kind.MISSING; var D = ScreenAccess.Kind.DENIED; var L = ScreenAccess.Kind.LOGIN; var F = ScreenAccess.Kind.FAILED; var B = ScreenAccess.Kind.BLOCKED;
+        var admin = seen("admin", look("/docs/1", O), look("/docs/2", O), look("/ops", O), look("/gone", N), look("/set?tab=pass", O), look("/leave", B));
+        var staff = seen("staff", look("/docs/1", N), look("/docs/3", O), look("/ops", D), look("/gone", N), look("/half", N), look("/set", O));
+        var anon = seen("anon", look("/ops", L), look("/gone", F));
+        var fail = new Model.Summary(); fail.role = "bad";
+        var all = List.of(anon, staff, admin);
+        // 안 연 화면만, 다른 역할에서 열린 주소부터. 이미 열렸거나 로그인으로 넘어간 화면은 다시 열지 않는다
+        eq(ScreenAccess.rest(staff, all), Map.of("/leave", List.of("http://h/leave"))); eq(ScreenAccess.rest(anon, all).get("/docs/{id}"), List.of("http://h/docs/3", "http://h/docs/1", "http://h/docs/2"));
+        eq(ScreenAccess.rest(anon, all).containsKey("/ops"), false); eq(ScreenAccess.rest(anon, all).get("/set"), List.of("http://h/set")); eq(ScreenAccess.rest(anon, all).get("/gone"), List.of("http://h/gone"));
+        var rows = ScreenAccess.rows(List.of("anon", "staff", "admin", "bad"), List.of(anon, staff, admin, fail), List.of());
+        eq(cells(rows, "/ops"), "anon=LOGIN_REDIRECT,staff=DENIED,admin=ENTERED,bad=UNKNOWN"); eq(cells(rows, "/gone"), ""); // 열어 본 역할 모두에서 404 면 뺀다
+        var doc = rows.stream().filter(x -> x.template.equals("/docs/{id}") && x.role.equals("staff")).findFirst().get(); eq(doc.access, "ENTERED"); eq(doc.blockedUrls, List.of("/docs/1"));
+        eq(cells(rows, "/half"), ""); eq(rows.size() % 4, 0); eq(rows.stream().allMatch(x -> x.access.equals("UNKNOWN") == (x.reason != null)), true);
+        eq(cells(ScreenAccess.rows(List.of("a", "b"), List.of(seen("a", look("/docs/1", O)), seen("b", look("/docs/1", N))), List.of()), "/docs/{id}"), "a=ENTERED,b=DENIED?");
+        eq(cells(ScreenAccess.rows(List.of("a", "b"), List.of(seen("a", look("/x", L)), seen("b", look("/x", N))), List.of()), "/x"), "a=LOGIN_REDIRECT,b=UNKNOWN");
+        admin.screens.remove("/ops"); admin.notFound = List.of("/ops"); // 정리 단계에서 가짜 화면으로 본 것
+        eq(cells(ScreenAccess.rows(List.of("admin"), List.of(admin), List.of()), "/ops"), "");
+        var x1 = new Model.Exchange(); var x2 = new Model.Exchange(); x2.forced = true; eq(Main.used(List.of(x1, x2)), List.of(x1));
+        System.out.println("ok 역할별 화면 진입 합치기");
+    }
+    /** 로그인이 있는 작은 웹. 관리자, 사원, 비로그인에게 다른 화면을 준다 */
+    static HttpServer site(List<String> calls) throws Exception {
+        return srv(x -> {
+            String p = x.getRequestURI().getPath(), ck = String.valueOf(x.getRequestHeaders().getFirst("cookie")), who = ck.contains("token=admin") ? "admin" : ck.contains("token=staff") ? "staff" : "";
+            calls.add(who + " " + x.getRequestMethod() + " " + p); x.getResponseHeaders().add("content-type", "text/html; charset=utf-8");
+            String to = null; int st = 200; String b = "<main><h1>" + p + "</h1><p>" + who + " 화면 내용</p></main>";
+            if (p.equals("/login")) {
+                if (x.getRequestMethod().equals("POST")) { String f = new String(x.getRequestBody().readAllBytes()); x.getResponseHeaders().add("set-cookie", "token=" + (f.contains("admin") ? "admin" : "staff") + "; Path=/"); to = "/"; }
+                else if (!who.isEmpty()) to = "/";
+                else b = "<form method=post><input name=user><input type=password name=pw><button type=submit>로그인</button></form>";
+            } else if (p.startsWith("/none") || p.contains("no-such")) { st = 404; b = "<p>찾을 수 없음</p>"; }
+            else if (who.isEmpty()) to = "/login";
+            else if (p.equals("/") && who.equals("admin")) b = "<a href=/docs/1>1</a> <a href=/ops>o</a> <a href=/say>s</a> <a href=/big>b</a> <a href=/hop>h</a> <a href=/err>e</a> <a href=/none>n</a> <a href=/ex/1>x</a> <a href=/save>v</a>";
+            else if (p.equals("/save")) b += "<script>fetch('/api/save',{method:'POST',body:'a'}).catch(()=>0)</script>";
+            else if (who.equals("staff")) {
+                if (p.equals("/docs/1")) { st = 404; b = "<p>찾을 수 없음</p>"; }
+                if (p.equals("/ops")) st = 403;
+                if (p.equals("/say")) b = "<main>접근 권한이 없습니다</main>";
+                if (p.equals("/big")) b = "<p style='font-size:40px'>403</p><p>관리자 화면</p>";
+                if (p.equals("/hop")) to = "/";
+                if (p.equals("/err")) { st = 500; b = "오류"; }
+            }
+            if (to != null) { x.getResponseHeaders().add("location", to); send(x, 302, ""); } else send(x, st, b);
+        });
+    }
+    static void screens() throws Exception {
+        List<String> calls = Collections.synchronizedList(new ArrayList<>()); var s = site(calls);
+        Cfg c = new Cfg(); c.target = "http://127.0.0.1:" + s.getAddress().getPort() + "/"; c.scope = List.of("127.0.0.1"); c.excluded = Guard.rules(List.of("/ex/*")); c.crawl.readOnly = true; c.crawl.dummyEmail = "a@b.c"; c.crawl.dummyEmails = List.of("a@b.c");
+        c.out = java.nio.file.Files.createTempDirectory("access"); c.DENIED = Cfg.wordsRegex(List.of("권한이 없")); c.SUBMIT = c.CANCEL = c.EXIT = Util.rx("(?!)"); c.exemptRx = Util.rx("login"); c.login.url = "/login"; Guard.active = c;
+        for (String n : List.of("anon", "staff", "admin")) { var r = new Cfg.Role(); r.name = n; if (!n.equals("anon")) { r.username = n; r.password = "pw-" + n + "-123"; } c.roles.add(r); }
+        Main.cfg = c; Main.exchanges = new ArrayList<>(); Main.crawls = new ArrayList<>();
+        var js = c.roles.stream().map(r -> CompletableFuture.supplyAsync(() -> { try (var b = new Util.Session(c)) { return new Crawl(c, r, new ArrayList<>()).run(b.browser, List.of()); } })).toList();
+        js.forEach(j -> Main.crawls.add(j.join()));
+        Main.openRest(c.roles);
+        List<Model.Access> rows = Util.readJson(c.out.resolve("screen-access.json"), new com.fasterxml.jackson.core.type.TypeReference<>() {}, List.of());
+        String all = "anon=LOGIN_REDIRECT,staff=%s,admin=ENTERED";
+        for (String[] e : new String[][]{{"/docs/{id}", "DENIED?"}, {"/ops", "DENIED"}, {"/say", "DENIED"}, {"/big", "DENIED"}, {"/hop", "UNKNOWN"}, {"/err", "UNKNOWN"}, {"/save", "ENTERED"}}) eq(e[0] + " " + cells(rows, e[0]), e[0] + " " + all.formatted(e[1]));
+        eq(cells(rows, "/none"), ""); eq(cells(rows, "/login").startsWith("anon=ENTERED"), true); eq(rows.stream().anyMatch(r -> r.template.startsWith("/ex")), false);
+        var ops = rows.stream().filter(r -> r.template.equals("/ops") && r.role.equals("staff")).findFirst().get();
+        eq(ops.url, c.target + "ops"); eq(ops.blockedUrls, List.of("/ops")); eq(java.nio.file.Files.exists(c.out.resolve(ops.capture)), true); eq(ops.capturedAt.length(), 19);
+        eq(rows.stream().filter(r -> r.template.equals("/hop") && r.role.equals("staff")).findFirst().get().redirectTo, "/");
+        // 새로 연 화면에도 안전 모드와 제외 범위를 적용한다. 막은 요청은 load 로 남고, 역할이 쓰는 API 로 세지 않는다
+        eq(calls.stream().anyMatch(x -> x.contains("/ex/") || x.contains("/api/save")), false);
+        var held = Main.exchanges.stream().filter(x -> x.role.equals("staff") && x.url.endsWith("/api/save")).findFirst().get(); eq(held.action, "load"); eq(held.blockReason, Guard.SAFE_MODE); eq(held.forced, true);
+        eq(Util.M.readTree(c.out.resolve("status-404.json").toFile()).size(), 3);
+        String crawls = java.nio.file.Files.readString(c.out.resolve("03-crawls.json")); eq(crawls.contains("looks") || crawls.contains("shotAt") || crawls.contains("blank"), false);
+        Guard.active = null; s.stop(0);
+        System.out.println("ok 안 연 화면을 열어 진입 판정");
+    }
+
     public static void main(String[] a) throws Exception {
         eq(sim(List.of("보낸 쪽지함", "사원2 8분 전 자동 입력 본문", "팀장1 8분 전 회의 안내"), "사원2 방금 자동 입력 본문", false), "사원2 8분 전 자동 입력 본문");
         eq(sim(List.of("개발팀 삭제", "apimapper-test (수정) 수정", "apimapper-test (수정) 삭제"), "apimapper-test 삭제", true), "apimapper-test (수정) 삭제");
@@ -113,6 +192,8 @@ public class SelfTest {
         guard();
         mask();
         stack();
+        access();
+        screens();
 
         AtomicInteger hits = new AtomicInteger();
         var out = srv(x -> { hits.incrementAndGet(); send(x, 200, "outside"); });
