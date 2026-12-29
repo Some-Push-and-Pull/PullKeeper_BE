@@ -58,7 +58,7 @@
 | 로그인 `auth` | 회원 엔티티, `@CurrentUser`, 토큰 확인 필터, 회원가입, 로그인, 토큰 다시 받기, 로그아웃 API, 임시 회원 | AUTH-005~008, 로그인, 회원가입, 아이디와 비밀번호 찾기 화면 | 정세진(서버), 황지영(화면) |
 | 프로젝트 `project` | PROJ-001~004, 006, 007, 목록과 만들기 화면. 새 기능의 본보기로 넣었다 | 나머지 PROJ, 설정과 대시보드 화면 | 정세진(서버), 황지영(화면) |
 | 구조 파악 `crawl` | CRAWL-001~003, 대기열, 엔진 실행과 중단 | 구조 파악 화면 | 구본영(서버), 황지영(화면) |
-| 결과 저장 | 화면, API, 역할별 권한 저장 (`view/service/CrawlResultSaver`), 요청과 응답, 화면이 부른 API 저장 (`ExchangeSaver`) | 역할을 바꿔 다시 부른 응답(T93 뒤), 탐침의 요청과 응답(T47), 화면 진입 판정과 화면 이동(T12) | 이승혁 |
+| 결과 저장 | 화면, API, 역할별 권한 저장 (`view/service/CrawlResultSaver`), 요청과 응답, 화면이 부른 API, 탐침의 요청과 응답 저장 (`ExchangeSaver`) | 역할을 바꿔 다시 부른 응답(T93 뒤), 화면 진입 판정과 화면 이동(T12) | 이승혁 |
 | API 시각화 `view` | 엔티티 12개, 오류 코드, 상단 요약, 화면 목록과 상세, 캡처 조회, 화면 이름 저장, API 목록 API (VIEW-001, 002, 004~007) | 나머지 VIEW API, 화면 지도, API 목록 | 이승혁, 정세진(서버), 박한나(지도), 정현준(API 목록) |
 | 수동 진단 `diagnosis` | 엔티티 2개, 빈 컨트롤러와 서비스 | DIAG-001~013 | 정세진(서버), 화면은 확인 필요 |
 | 자동 진단 `diagnosis` | 빈 컨트롤러와 서비스 | 기획과 테이블부터 | 미정 |
@@ -211,7 +211,7 @@ java -cp crawler/target/crawler.jar com.microsoft.playwright.CLI install chromiu
 - **화면 진입 판정:** 모든 역할의 크롤이 끝나면, 역할마다 아직 열지 않은 화면을 열어 `screen-access.json`에 역할과 화면마다 한 줄씩 적는다. 규칙은 `ScreenAccess.java`에 있다. `?` 뒤만 다른 화면은 한 줄로 합치고, 열어 본 역할 모두에서 404인 화면은 뺀다. 제외 범위의 화면은 열지 않으므로 목록에도 없다. 404는 다른 역할에서 열린 바로 그 주소일 때만 접근 거부로 추정한다. 비로그인의 로그인 화면은 다른 계정이 로그인할 때 찾은 주소와 글로 알아본다. 거부 문구는 `profiles/general.json`의 `deniedWords`에 더한다. 권한을 다루는 정상 화면도 걸리지 않게 거부 문장으로 적는다.
 - **판정하려고 연 화면의 요청:** `03-exchanges.json`에는 `load`로 남지만 `inventory.json`에는 세지 않는다. 세면 낮은 역할이 원래 쓰던 API로 보여 권한 의심 표시가 사라진다.
 - **404 화면의 모양:** 역할마다 없는 주소를 한 번 열어 `status-404.json`에 적는다. 구조 해시는 기록만 하고 비교에는 도착한 주소와 글을 쓴다.
-- **주소를 짐작해 찾은 API:** `inventory.json`에 `probed: true`로 들어간다. 요청과 응답은 `04-probe-exchanges.json`에 있지만 화면이 부른 것이 아니라 `pages`는 비어 있다.
+- **주소를 짐작해 찾은 API:** `inventory.json`에 `probed: true`로 들어간다. 요청과 응답은 `04-probe-exchanges.json`에 있지만 화면이 부른 것이 아니라 `pages`는 비어 있다. 서버는 이 파일에 JSON 응답이 있어 확인된 API만 저장한다 (`view/service/ProbeCalls`). 401이나 500번대만 받은 것은 저장하지 않는다.
 - **범위 밖:** 호스트 이름이 같으면 포트가 달라도 안이다. 같은 도메인의 다른 주소는 API만 보낸다. 나머지는 막고 `blockedHosts`와 결과 폴더의 `blocked-requests.json`에 남긴다. 글꼴, 스타일, 스크립트, 그림 파일은 막지 않는다.
 - **기술 스택:** `01-fingerprint.json`의 `techStack`에 이름과 근거, `versionLeaks`에 버전이 보이는 헤더, `errorPage`에 오류 페이지 응답을 적는다. 오류 페이지는 `/api/pullkeeper-not-found`를 1번 불러서 본다. 규칙은 `TechStack.java`에 있다. DB의 `tech_stack_json`에는 아직 저장하지 않는다.
 - **비밀번호:** 파일에 쓰기 직전에 `[가림:비밀번호:길이]`로 바꾼다 (`Mask.java`). 토큰과 쿠키는 그대로 둔다.

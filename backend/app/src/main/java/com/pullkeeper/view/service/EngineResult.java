@@ -3,8 +3,11 @@ package com.pullkeeper.view.service;
 import java.util.List;
 import java.util.Map;
 
-/** 엔진 결과 파일에서 저장에 쓰는 칸만 옮긴 모양 (C.6). 엔진은 값이 null이면 칸을 빼므로 빈 묶음으로 채움 */
-record EngineResult(List<Api> apis, List<Crawl> crawls, Replay replay, List<Call> calls) {
+/**
+ * 엔진 결과 파일에서 저장에 쓰는 칸만 옮긴 모양 (C.6). 엔진은 값이 null이면 칸을 빼므로 빈 묶음으로 채움.
+ * probeCalls는 04-probe-exchanges.json의 탐침 요청
+ */
+record EngineResult(List<Api> apis, List<Crawl> crawls, Replay replay, List<Call> calls, List<Call> probeCalls) {
 
 	/** inventory.json 한 줄. key는 "GET /api/documents/{id}" 모양 */
 	record Api(String key, String method, String origin, String template, List<String> query, List<String> body,
@@ -66,7 +69,8 @@ record EngineResult(List<Api> apis, List<Crawl> crawls, Replay replay, List<Call
 		}
 	}
 
-	record Cell(String result) {
+	/** url과 differs는 탐침에만 있음. url은 이 역할만 다른 주소로 확인했을 때, differs는 없는 주소의 응답과 다른지 */
+	record Cell(String result, Integer status, String url, Boolean differs) {
 	}
 
 	private static <T> List<T> orEmpty(List<T> list) {
