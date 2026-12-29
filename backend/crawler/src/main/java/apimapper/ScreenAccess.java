@@ -11,8 +11,11 @@ import static apimapper.Util.*;
 final class ScreenAccess {
     /** MISSING: 404 화면, MOVED: 로그인이 아닌 다른 화면으로 넘어감, FAILED: 뜨지 않음, BLOCKED: 막는 주소라 열지 않음 */
     enum Kind { OPEN, DENIED, LOGIN, MISSING, MOVED, FAILED, BLOCKED }
-    /** 주소 하나를 연 결과. to: 넘어간 주소 */
-    record Look(String url, Kind kind, String reason, String to) {}
+    /** 주소 하나를 연 결과. to: 넘어간 주소, form: 비로그인으로 열었을 때 비밀번호 칸이 있던 화면의 글 */
+    record Look(String url, Kind kind, String reason, String to, Map<String, Integer> form) {
+        Look(String url, Kind kind, String reason, String to) { this(url, kind, reason, to, null); }
+        Look withForm(Map<String, Integer> f) { return new Look(url, kind, reason, to, f); }
+    }
 
     /** 변수가 있는 화면에서 다른 역할이 연 주소를 몇 개까지 넣어 볼지 */
     static final int MAX_TRIES = 3;
@@ -28,6 +31,16 @@ final class ScreenAccess {
         Map<String, Look> m = s.looks.computeIfAbsent(template, k -> new LinkedHashMap<>());
         if (!m.containsKey(l.url) || m.get(l.url).kind != Kind.OPEN) m.put(l.url, l);
     }
+    /** 비로그인이 본 것이 로그인 화면이면 LOGIN 으로 바꾼다. 로그인 화면은 다른 계정이 로그인할 때 찾은 것이다 */
+    static Look asLogin(Look l, Cfg cfg) {
+        if (l.kind != Kind.OPEN && l.kind != Kind.MISSING && l.kind != Kind.MOVED) return l;
+        // 첫 화면에서 로그인하는 웹은 없는 주소도 첫 화면으로 보낼 수 있어, 주소만으로는 로그인 화면으로 보지 않는다
+        boolean moved = l.to != null && l.to.startsWith("/") && cfg.loginPages.stream().anyMatch(p -> !same(of(p.url()), of(cfg.target)) && same(of(p.url()), of(U.of(l.to, l.url).href())));
+        boolean form = l.form != null && !Crawl.low(path(l.url)).contains(Crawl.low(Auth.marker(cfg))) && cfg.loginPages.stream().noneMatch(p -> same(of(p.url()), of(l.url))) && cfg.loginPages.stream().anyMatch(p -> Crawl.alike(p.words(), l.form));
+        return moved || form ? new Look(l.url, Kind.LOGIN, null, l.to, l.form) : l;
+    }
+    /** 크롤 중에는 로그인 화면을 아직 못 찾았을 수 있어, 모든 역할의 크롤이 끝난 뒤 한 번 더 본다 */
+    static void asLogin(Summary s, Cfg cfg) { s.looks.values().forEach(m -> m.replaceAll((u, l) -> asLogin(l, cfg))); }
     private static Set<String> templates(Summary s) {
         Set<String> t = new LinkedHashSet<>();
         s.pagesVisited.forEach(p -> t.add(template(p))); s.screens.keySet().forEach(p -> t.add(template(p)));
@@ -95,7 +108,15 @@ final class ScreenAccess {
             case OPEN -> a.access = "ENTERED";
             case DENIED -> a.access = "DENIED";
             case LOGIN -> a.access = "LOGIN_REDIRECT";
-            case MISSING -> { if (open.isEmpty()) a.reason = "404 화면이고, 열린 역할이 없어 접근 거부인지 알 수 없음"; else { a.access = "DENIED"; a.isEstimated = true; } }
+            case MISSING -> {
+                // 변수가 있는 화면의 404 는 없는 글일 수 있어, 다른 역할에서 열린 바로 그 주소가 404 일 때만 막힌 것으로 추정한다
+                Look same = looks.stream().filter(x -> open.contains(x.url)).min(Comparator.comparing(Look::kind)).orElse(null);
+                if (same != null && same.kind == Kind.MISSING) a.url = same.url;
+                if (!open.isEmpty() && t.contains("{") && (same == null || same.kind != Kind.MISSING)) {
+                    if (same != null) { a.url = same.url; a.redirectTo = same.to; }
+                    a.reason = "다른 역할에서 열린 주소를 확인하지 못함" + (same == null || same.reason == null ? "" : ": " + same.reason);
+                } else if (open.isEmpty()) a.reason = "404 화면이고, 열린 역할이 없어 접근 거부인지 알 수 없음"; else { a.access = "DENIED"; a.isEstimated = true; }
+            }
             default -> a.reason = l.reason;
         }
         // 404 는 다른 역할에서 열린 주소일 때만 막힌 것이다. 아니면 그냥 없는 글일 수 있다

@@ -124,6 +124,7 @@ public final class Main {
     /** 모든 역할이 찾은 화면을 모아, 역할마다 아직 열지 않은 화면만 연다 (3.7.4). 상태 변경과 삭제가 화면을 바꾸기 전에 한다 */
     static void openRest(List<Cfg.Role> todo) {
         List<Summary> known = crawls.stream().filter(c -> c.ok && cfg.roles.stream().anyMatch(r -> r.name.equals(c.role))).toList();
+        known.stream().filter(c -> cfg.roles.stream().anyMatch(r -> r.name.equals(c.role) && (r.username == null || r.username.isEmpty()))).forEach(c -> ScreenAccess.asLogin(c, cfg));
         Map<Summary, Map<String, List<String>>> rest = new IdentityHashMap<>();
         known.forEach(c -> rest.put(c, ScreenAccess.rest(c, known)));
         List<List<Exchange>> sinks = todo.stream().map(r -> (List<Exchange>) new ArrayList<Exchange>()).toList(); AtomicInteger next = new AtomicInteger();
@@ -190,6 +191,9 @@ public final class Main {
 
         Progress.stage("normalize");
         List<Endpoint> all = Normalize.buildInventory(used(exchanges));
+        Set<String> usedKeys = all.stream().map(e -> e.key).collect(Collectors.toSet());
+        List<String> unused = exchanges.stream().filter(x -> x.forced).map(x -> endpointKey(x.method, x.url)).distinct().filter(k -> !usedKeys.contains(k)).toList();
+        if (!unused.isEmpty()) log("[normalize] 진입 판정 중에만 나온 API " + unused.size() + "개는 inventory.json 에 넣지 않음: " + String.join(", ", unused.stream().limit(20).toList()));
         String prefix = Normalize.guessApiPrefix(all);
         List<Endpoint> noise = all.stream().filter(e -> isNoise(e, prefix)).toList();
         if (!noise.isEmpty()) log("[normalize] 가짜 화면에서 나온 잡음 엔드포인트 " + noise.size() + "개 제외: " + noise.stream().map(e -> e.key).collect(Collectors.joining(", ")));

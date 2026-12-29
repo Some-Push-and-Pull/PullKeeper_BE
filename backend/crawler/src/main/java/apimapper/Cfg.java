@@ -52,6 +52,9 @@ public class Cfg implements Cloneable {
     transient Probe probe = new Probe();
     transient Pattern exemptRx, SUBMIT, CANCEL, EXIT, DENIED = Util.rx("(?!)");
     transient String apiPrefix = "";
+    /** 로그인할 때 찾은 로그인 화면의 주소와 글. 비로그인의 화면 진입 판정에도 쓴다 */
+    record LoginPage(String url, Map<String, Integer> words) {}
+    transient List<LoginPage> loginPages = new java.util.concurrent.CopyOnWriteArrayList<>();
     transient ValueStore store;
     transient List<String> paramRoutes = List.of();
     transient Set<String> learnedDanger = ConcurrentHashMap.newKeySet(); // 여러 계정 스레드가 같이 쓴다

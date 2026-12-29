@@ -365,10 +365,12 @@ class Crawl {
     }
     /** 어느 화면의 어느 버튼에서 나온 요청인지는 '나가는 순간'의 동작으로 적는다 */
     final Map<Request, String[]> stamps = new WeakHashMap<>();
-    void stamp() { context.onRequest(r -> stamps.put(r, new String[]{state.page, state.action})); }
+    void stamp() { context.onRequest(r -> stamps.put(r, now())); }
+    /** 진입 판정 중에는 열려던 화면이 아니라 지금 보이는 화면으로 적는다. 다른 화면으로 넘어가면 그 화면이 부른 요청이라서다 */
+    private String[] now() { return new String[]{judging && isHttp(page.url()) ? pageKey(page.url()) : state.page, state.action}; }
     Exchange exchange(Request req, Response res, String body) {
         Exchange x = new Exchange();
-        String[] st = stamps.getOrDefault(req, new String[]{state.page, state.action});
+        String[] st = stamps.getOrDefault(req, now());
         x.role = role.name; x.page = st[0]; x.action = st[1]; x.method = req.method(); x.url = req.url(); x.resourceType = req.resourceType();
         x.reqHeaders = new LinkedHashMap<>(or(req::allHeaders, req.headers())); x.postData = bodyOf(req); x.ts = System.currentTimeMillis();
         if (res != null) {
@@ -388,7 +390,7 @@ class Crawl {
     final Map<String, String> screens = new LinkedHashMap<>(), openerUrl = new HashMap<>();
     final Map<String, Set<String>> toggles = new HashMap<>(), headerReveals = new LinkedHashMap<>(), openers = new LinkedHashMap<>(), siblings = new HashMap<>();
     final Set<String> known = new HashSet<>(), forced = new HashSet<>(), notFound = new LinkedHashSet<>(); final Map<String, Integer> freshVisits = new HashMap<>();
-    int lastStatus; boolean loadMiss, stuck; Response lastNav; String leftTo; Blank blank = new Blank(); Summary sum = new Summary();
+    int lastStatus; boolean loadMiss, stuck, judging; Response lastNav; String leftTo; Blank blank = new Blank(); Summary sum = new Summary();
     final Map<String, int[]> headerReopen = new HashMap<>();
     record Shared(String reqs, Set<String> pages) {}
     final Map<String, Shared> sharedDlg = new HashMap<>();
@@ -664,7 +666,8 @@ class Crawl {
         goTo(cfg.target);
         if (!alike(w, words())) blank.words = w;
     }
-    private Map<String, Integer> words() {
+    private Map<String, Integer> words() { return words(page); }
+    static Map<String, Integer> words(Page page) {
         String path = or(() -> U.decodeComponent(U.of(page.url()).pathname), "");
         String t = or(() -> (String) page.evaluate("() => document.body ? document.body.innerText : ''"), "");
         if (path.length() > 1) t = t.replace(path, " ");
@@ -672,7 +675,7 @@ class Crawl {
         for (String w : t.replaceAll("\\d+", "#").split("\\s+")) if (!w.isEmpty()) m.merge(w, 1, Integer::sum);
         return m;
     }
-    private static boolean alike(Map<String, Integer> a, Map<String, Integer> b) {
+    static boolean alike(Map<String, Integer> a, Map<String, Integer> b) {
         Set<String> all = new HashSet<>(a.keySet()); all.addAll(b.keySet()); int same = 0, sum = 0;
         for (String w : all) { int x = a.getOrDefault(w, 0), y = b.getOrDefault(w, 0); same += Math.min(x, y); sum += Math.max(x, y); }
         return sum > 0 && same >= sum * 0.96;
@@ -710,6 +713,12 @@ class Crawl {
     }
     /** 방금 연 화면의 결과. 도착한 주소, 응답 코드, 화면 글 순서로 본다 */
     private ScreenAccess.Look look(String url) {
+        ScreenAccess.Look l = lookAt(url);
+        // 비로그인은 로그인 화면을 모른 채 열므로, 비밀번호 칸이 보이면 글을 남겨 로그인 화면과 비교한다
+        if (auth.anonymous() && leftTo == null && lastStatus < 400 && Auth.hasPassword(page)) l = l.withForm(words());
+        return auth.anonymous() ? ScreenAccess.asLogin(l, cfg) : l;
+    }
+    private ScreenAccess.Look lookAt(String url) {
         String why = unsafe(url), at = page.url();
         if (why != null) return new ScreenAccess.Look(url, ScreenAccess.Kind.BLOCKED, why, null);
         if (leftTo != null) { String to = U.of(leftTo, url).href(); return new ScreenAccess.Look(url, ScreenAccess.Kind.MOVED, Guard.excluded(to, cfg) ? "진단 제외 범위로 넘어가 멈춤" : "대상 웹 밖으로 넘어가 멈춤", to); }
@@ -745,13 +754,14 @@ class Crawl {
         if (before.blank != null) blank = before.blank;
         String fail = begin(browser) ? null : "다시 로그인하지 못함"; int n = 0;
         if (fail != null) sum.reason = null; // 크롤 때의 로그인은 성공했다
+        judging = true;
         for (var e : rest.entrySet()) for (String url : e.getValue()) {
             if (fail == null && System.currentTimeMillis() - t0 > REST_MINUTES * 60000L) fail = "시간이 모자라 열지 못함";
             if (fail != null) { ScreenAccess.add(sum, e.getKey(), new ScreenAccess.Look(url, ScreenAccess.Kind.FAILED, fail, null)); break; }
             String key = pageKey(url); visited.add(key);
             if (unsafe(url) == null) { goTo(url); n++; }
             ScreenAccess.Look l = note(url);
-            if (l.to() == null && (l.kind() == ScreenAccess.Kind.OPEN || l.kind() == ScreenAccess.Kind.DENIED || l.kind() == ScreenAccess.Kind.MISSING)) {
+            if (l.to() == null && (l.kind() == ScreenAccess.Kind.OPEN || l.kind() == ScreenAccess.Kind.DENIED || l.kind() == ScreenAccess.Kind.LOGIN || l.kind() == ScreenAccess.Kind.MISSING)) {
                 if (l.kind() == ScreenAccess.Kind.OPEN) screens.remove(key); // 막힌 주소에서 찍어 둔 것이 있으면 열린 화면으로 바꾼다
                 capture(key);
             }
