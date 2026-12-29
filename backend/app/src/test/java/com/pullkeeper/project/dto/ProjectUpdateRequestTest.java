@@ -32,6 +32,8 @@ class ProjectUpdateRequestTest {
 	void rejectsInvalid() {
 		assertInvalid(new ProjectUpdateRequest("", null, null, null), "name");
 		assertInvalid(new ProjectUpdateRequest(" \n ", null, null, null), "name");
+		// 한글 자판의 넓은 공백(전각)
+		assertInvalid(new ProjectUpdateRequest("\u3000", null, null, null), "name");
 		assertInvalid(new ProjectUpdateRequest("p".repeat(101), null, null, null), "name");
 		assertInvalid(new ProjectUpdateRequest(null, "http://" + "a".repeat(494), null, null), "targetBaseUrl");
 		assertInvalid(new ProjectUpdateRequest(null, null, List.of("/admin", " "), null),
