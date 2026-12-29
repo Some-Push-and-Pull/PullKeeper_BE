@@ -7,6 +7,7 @@ import com.pullkeeper.project.dto.ProjectCreateRequest;
 import com.pullkeeper.project.dto.ProjectIdResponse;
 import com.pullkeeper.project.dto.ProjectListResponse;
 import com.pullkeeper.project.dto.ProjectResponse;
+import com.pullkeeper.project.dto.ProjectUpdateRequest;
 import com.pullkeeper.project.entity.Project;
 import com.pullkeeper.project.entity.TargetAccount;
 import com.pullkeeper.project.entity.TargetRole;
@@ -21,7 +22,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** 프로젝트 만들기와 보기 (2.1.1, 2.1.2). 읽기만 하는 것이 기본이고, 저장하는 메서드에만 @Transactional을 붙인다 */
+/** 프로젝트 만들기, 보기, 고치기 (2.1.1 ~ 2.1.3). 읽기만 하는 것이 기본이고, 저장하는 메서드에만 @Transactional을 붙인다 */
 @Service
 @Transactional(readOnly = true)
 @RequiredArgsConstructor
@@ -83,6 +84,18 @@ public class ProjectService {
 
 	public ProjectResponse get(Long projectId, Long userId) {
 		return ProjectResponse.of(projectAccess.requireOwned(projectId, userId));
+	}
+
+	/** 보낸 칸만 바꿈. 실행은 시작할 때 복사한 설정을 쓰므로 이미 만든 실행은 그대로임 (2.1.3) */
+	@Transactional
+	public ProjectIdResponse update(Long projectId, ProjectUpdateRequest request, Long userId) {
+		Project project = projectAccess.requireOwned(projectId, userId);
+		project.change(
+				request.name() == null ? null : request.name().strip(),
+				request.targetBaseUrl() == null ? null : normalizeTargetUrl(request.targetBaseUrl()),
+				request.excludedPaths() == null ? null : normalizePaths(request.excludedPaths()),
+				request.defaultRunMode());
+		return new ProjectIdResponse(projectId);
 	}
 
 	/** 실행이 완료됐을 때만 부른다. 이 값이 있어야 API 시각화 탭이 열린다 (2.4.3) */
