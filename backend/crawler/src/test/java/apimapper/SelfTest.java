@@ -234,6 +234,7 @@ public class SelfTest {
         // 확인된 API 는 역할별 404 와 500번대도 남긴다. 마지막에 고른 주소로 보낸 것만
         java.util.function.Function<Model.ProbeRow, List<String>> kept = p -> Replay.proven(p).stream().map(x -> x.role + x.status + x.url.substring(8)).toList();
         eq(kept.apply(probe(false, "a=200!", "b=404", "c=500")), List.of("a200/first", "a200/last", "b404/last", "c500/last")); eq(kept.apply(probe(false, "a=500!")), List.of());
+        eq(kept.apply(probe(false, "a=403!", "b=401!", "c=404")), List.of("a403/first", "a403/last", "b401/first", "b401/last", "c404/last")); eq(kept.apply(probe(false, "a=401!")), List.of()); // 403 만 와도 있는 API 다
         var own = probe(false, "a=200!", "b=404"); own.roles.get("b").url = "http://h/first"; eq(kept.apply(own), List.of("a200/first", "a200/last", "b404/first"));
 
         // 다시 부른 요청과 응답을 남기고, 토큰과 쿠키는 자르지 않는다
