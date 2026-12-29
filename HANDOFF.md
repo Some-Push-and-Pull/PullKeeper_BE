@@ -33,7 +33,7 @@
 
 | 항목 | 내용 | 위치 |
 |---|---|---|
-| 테이블 | ERD v0.16의 23개. V1은 ERD v0.8이고 V2가 v0.16에 맞춘다. 바꿀 때는 새 파일 `V3__설명.sql`을 만든다 | `backend/app/src/main/resources/db/migration` |
+| 테이블 | ERD v0.16의 23개. V1은 ERD v0.8이고 V2가 v0.16에 맞추고 V3이 화면별 응답 코드를 더한다. 바꿀 때는 새 파일 `V4__설명.sql`을 만든다 | `backend/app/src/main/resources/db/migration` |
 | 엔티티 | 23개. 주인 모듈에 있고 다른 테이블은 번호(Long)로만 가리킨다 | 모듈마다 `entity` |
 | 비밀값 | `node scripts/init-env.mjs`가 만든다. `.env`는 올리지 않는다 | `.env.example`, `scripts` |
 | MySQL, Redis | Docker로 켠다. Redis에는 로그인 실패 횟수와 잠금, refresh token을 둔다. Redis가 꺼져 있으면 로그인이 안 된다 | `docker-compose.yml` |
@@ -153,7 +153,7 @@ backend/crawler/                               구조 파악 엔진 (따로 실�
 2. **엔티티는 주인 모듈에만 둔다.** 다른 모듈의 데이터는 그 모듈의 서비스로 받는다. 다른 테이블은 객체가 아니라 `Long projectId`처럼 번호로 가리킨다.
 3. **프로젝트 데이터를 쓰는 기능은 `ProjectAccess.requireOwned`부터 부른다.** 남의 프로젝트는 없는 것과 똑같이 404다.
 4. **오류는 `throw new BusinessException(...)` 하나로 낸다.** 코드와 문구는 자기 모듈의 `XxxErrorCode`에 추가한다. 응답 모양은 `GlobalExceptionHandler`가 맞춘다.
-5. **이미 합쳐진 SQL 파일은 고치지 않는다.** 테이블을 바꿀 때는 `V3__설명.sql`처럼 새 파일을 만들고 엔티티도 함께 고친다. 둘이 다르면 서버가 켜지지 않는다. 번호가 겹치지 않게 만들기 전에 팀에 알린다.
+5. **이미 합쳐진 SQL 파일은 고치지 않는다.** 테이블을 바꿀 때는 `V4__설명.sql`처럼 새 파일을 만들고 엔티티도 함께 고친다. 둘이 다르면 서버가 켜지지 않는다. 번호가 겹치지 않게 만들기 전에 팀에 알린다.
 
 #### 새 기능 만드는 순서
 
@@ -193,7 +193,7 @@ java -cp crawler/target/crawler.jar com.microsoft.playwright.CLI install chromiu
 
 **남은 일**
 
-1. 결과 저장: `view/service/CrawlResultSaver`가 화면, API, 역할별 권한을, `ExchangeSaver`가 요청과 응답, 화면이 부른 API를 저장한다. 본문은 결과 폴더의 `bodies`에 파일로 두고 DB에는 경로만 적는다. 화면 진입 판정과 화면 이동은 T12에서 더한다. 완료 표시와 마지막 성공 실행 바꾸기는 `CrawlRunRecorder.finish`가 함께 한다.
+1. 결과 저장: `view/service/CrawlResultSaver`가 화면, API, 역할별 권한을, `ExchangeSaver`가 요청과 응답, 화면이 부른 API와 응답 코드, 공통 요청 표시를 저장한다. 본문은 결과 폴더의 `bodies`에 파일로 두고 DB에는 경로만 적는다. 화면 진입 판정과 화면 이동은 T12에서 더한다. 완료 표시와 마지막 성공 실행 바꾸기는 `CrawlRunRecorder.finish`가 함께 한다.
 2. 구조 파악 화면: PullKeeper_FE의 `features/crawl/CrawlPage.tsx`.
 
 **보내도 되는 요청은 `crawler`의 `Guard.java` 한 곳에서 정한다.** 브라우저, 다시 부르기, 탐침이 모두 여기를 지난다. 막은 요청은 결과 파일에 `held: true`와 `blockReason`으로 남는다.
