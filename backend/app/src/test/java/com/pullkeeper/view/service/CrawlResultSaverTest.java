@@ -153,7 +153,7 @@ class CrawlResultSaverTest {
 	}
 
 	@Test
-	@DisplayName("거부나 500번대만 받은 탐침, JSON이 아닌 탐침, 없는 주소와 응답이 같은 탐침은 목록에 넣지 않는다")
+	@DisplayName("401이나 500번대만 받은 탐침, JSON이 아닌 탐침, 없는 주소와 응답이 같은 탐침은 목록에 넣지 않는다")
 	void dropsUnconfirmedProbe() throws Exception {
 		addProbe("/api/denied", "/api/denied", "\"role1#11\":{\"result\":\"ERROR_5XX\",\"status\":500},\"anonymous\":{\"result\":\"DENY_401\",\"status\":401}");
 		addProbe("/api/page", "/api/page", "\"role1#11\":{\"result\":\"ALLOW\",\"status\":200,\"differs\":true}");
@@ -167,6 +167,22 @@ class CrawlResultSaverTest {
 		save();
 		assertThat(all(Endpoint.class)).hasSize(5).extracting(Endpoint::getPathTemplate)
 				.contains("/api/health").doesNotContain("/api/denied", "/api/page", "/api/same");
+	}
+
+	@Test
+	@DisplayName("모든 역할이 403이나 거부 본문만 받은 탐침도 있는 API로 저장하고, 없는 주소와 응답이 같으면 뺀다")
+	void savesForbiddenProbe() throws Exception {
+		addProbe("/api/secret", "/api/secret", "\"role1#11\":{\"result\":\"DENY_403\",\"status\":403,\"differs\":true},\"anonymous\":{\"result\":\"DENY_401\",\"status\":401,\"differs\":true}");
+		addProbe("/api/refused", "/api/refused", "\"role1#11\":{\"result\":\"DENY_BODY\",\"status\":200,\"differs\":true}");
+		addProbe("/api/wall", "/api/wall", "\"role1#11\":{\"result\":\"DENY_403\",\"status\":403,\"differs\":false}");
+		addProbeCall(probeCall("role1#11", "/api/secret", 403, "application/json"));
+		addProbeCall(probeCall("anonymous", "/api/secret", 401, "application/json"));
+		addProbeCall(probeCall("role1#11", "/api/refused", 200, "application/json"));
+		addProbeCall(probeCall("role1#11", "/api/wall", 403, "application/json"));
+		save();
+		assertThat(all(Endpoint.class)).extracting(Endpoint::getPathTemplate)
+				.contains("/api/secret", "/api/refused").doesNotContain("/api/wall");
+		assertThat(access("GET", "/api/secret", ADMIN)).isEqualTo("FORBIDDEN null NONE");
 	}
 
 	@Test
