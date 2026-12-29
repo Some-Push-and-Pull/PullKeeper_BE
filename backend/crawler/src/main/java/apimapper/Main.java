@@ -172,7 +172,7 @@ public final class Main {
         Fp fp; DiscFile df;
         if (only == null || only.equals("crawl")) {
             Progress.stage("fingerprint");
-            fp = Discover.fingerprint(cfg);
+            fp = Discover.fingerprint(cfg); cfg.site(fp.appliedProfile);
             Progress.stage("discover");
             df = new DiscFile();
             if (cfg.discover.jsBundles) df.discovered = Discover.scanBundles(cfg, fp);

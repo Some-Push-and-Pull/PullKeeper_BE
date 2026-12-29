@@ -1,0 +1,28 @@
+{
+  "_comment": "서버 렌더링용 수집 설정. 이번에는 고르거나 적용하지 않는다. crawl 과 discover 는 엔진이 쓰는 값이고, 실행 설정(config.json)에 같은 이름이 있으면 그 값이 먼저다. spec 은 명세 3.1.4 의 나머지 값으로 아직 엔진이 읽지 않는다.",
+  "crawl": {
+    "maxPagesPerRole": 50,
+    "maxMinutesPerRole": 10
+  },
+  "discover": {
+    "jsBundles": true,
+    "useKatana": true
+  },
+  "spec": {
+    "jsInlineOnly": true,
+    "katanaDepth": 5,
+    "formExtraction": true,
+    "intensity": "low",
+    "stateBy": "url",
+    "capture": [
+      "document",
+      "form_post",
+      "xhr",
+      "fetch"
+    ],
+    "replayJudge": "html",
+    "csrf": [
+      "hidden_input"
+    ]
+  }
+}

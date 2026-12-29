@@ -1,0 +1,28 @@
+{
+  "_comment": "혼합형용 수집 설정. 종류를 모를 때도 고르지만 이번에는 적용하지 않고 SPA 설정으로 돈다. crawl 과 discover 는 엔진이 쓰는 값이고, 실행 설정(config.json)에 같은 이름이 있으면 그 값이 먼저다. spec 은 명세 3.1.4 의 나머지 값으로 아직 엔진이 읽지 않는다.",
+  "crawl": {
+    "maxPagesPerRole": 100,
+    "maxMinutesPerRole": 15
+  },
+  "discover": {
+    "jsBundles": true,
+    "useKatana": true
+  },
+  "spec": {
+    "katanaDepth": 3,
+    "intensity": "high",
+    "stateBy": "url_then_dom",
+    "capture": [
+      "document",
+      "xhr",
+      "fetch",
+      "framework"
+    ],
+    "replayJudge": "by_content_type",
+    "csrf": [
+      "cookie",
+      "header",
+      "hidden_input"
+    ]
+  }
+}
