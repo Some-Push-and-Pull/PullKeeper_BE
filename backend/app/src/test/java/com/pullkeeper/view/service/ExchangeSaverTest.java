@@ -2,7 +2,10 @@ package com.pullkeeper.view.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyIterable;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.pullkeeper.view.entity.BlockReason;
@@ -10,6 +13,7 @@ import com.pullkeeper.view.entity.BodyType;
 import com.pullkeeper.view.entity.Exchange;
 import com.pullkeeper.view.entity.ScreenEndpoint;
 import com.pullkeeper.view.entity.TriggerKind;
+import com.pullkeeper.view.repository.EndpointRepository;
 import com.pullkeeper.view.repository.ExchangeRepository;
 import com.pullkeeper.view.repository.ScreenEndpointRepository;
 import java.nio.file.Files;
@@ -18,9 +22,11 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -47,6 +53,7 @@ class ExchangeSaverTest {
 	@TempDir Path dir;
 	@Mock ExchangeRepository exchanges;
 	@Mock ScreenEndpointRepository screenEndpoints;
+	@Mock EndpointRepository endpoints;
 	@InjectMocks ExchangeSaver saver;
 
 	private final List<Exchange> saved = new ArrayList<>();
@@ -173,6 +180,105 @@ class ExchangeSaverTest {
 		EngineResult.Call sample = get("role1#11", "/documents/{id}", "load", "/api/documents/1", "{}");
 		assertThatThrownBy(() -> save(List.of(), sample)).isInstanceOf(IllegalStateException.class)
 				.hasMessageContaining("GET /api/documents/{id}");
+	}
+
+	@Test
+	@DisplayName("같은 API라도 화면마다 그 화면에서 받은 응답 코드를 저장한다")
+	void savesStatusByScreen() {
+		saveLinks(2, status(1, 1, 500), status(2, 1, 200));
+		assertThat(links).extracting(ScreenEndpoint::getScreenId).containsExactly(1L, 2L);
+		assertThat(links).extracting(ScreenEndpoint::getStatusCode).containsExactly(500, 200);
+	}
+
+	@Test
+	@DisplayName("한 줄로 합친 요청은 성공, 401과 403, 나머지 실패, 응답 없음 순서로 하나를 저장한다")
+	void picksStatusOfMergedCalls() {
+		saveLinks(4, status(1, 1, 500), status(1, 1, 403), status(1, 1, 200), status(1, 1, 404),
+				status(2, 1, 404), status(2, 1, 401), status(2, 1, 500),
+				status(3, 1, 0), status(3, 1, 500),
+				blocked(4), status(4, 1, 0));
+		assertThat(links).extracting(ScreenEndpoint::getStatusCode).containsExactly(200, 401, 500, 0);
+	}
+
+	@Test
+	@DisplayName("같은 역할의 계정 하나가 404여도 다른 계정이 성공했으면 성공한 코드를 저장한다")
+	void mergesAccountsOfRole() {
+		RunRoles twoAccounts = new RunRoles(Map.of("roles", List.of(Map.of("roleId", 1, "rankLevel", 1, "isAnonymous", false,
+				"accounts", List.of(Map.of("accountId", 11), Map.of("accountId", 12))))));
+		List<EngineResult.Call> calls = List.of(documentCall("role1#11", 1, 404), documentCall("role1#12", 1, 200));
+		saver.save(dir, new EngineResult(List.of(), List.of(), null, calls), twoAccounts, Set.of(),
+				Map.of("/documents/{id}", 70L), Map.of("GET /api/documents/{id}", 50L));
+		assertThat(links).extracting(ScreenEndpoint::getStatusCode).containsExactly(200);
+	}
+
+	@Test
+	@DisplayName("문서 1번이 404, 2번이 200이면 성공한 코드와 그 요청을 함께 잇는다")
+	void linksExchangeOfPickedStatus() {
+		EngineResult.Call missing = documentCall("role1#11", 1, 404);
+		EngineResult.Call found = documentCall("role1#11", 2, 200);
+		save(List.of(missing, found), missing, found);
+		assertThat(links).extracting(ScreenEndpoint::getStatusCode).containsExactly(200);
+		assertThat(links).extracting(ScreenEndpoint::getExchangeId).containsExactly(102L);
+	}
+
+	@Test
+	@DisplayName("성공한 요청을 저장하지 않았으면 코드만 적고 실패한 요청을 대신 잇지 않는다")
+	void doesNotLinkOtherExchange() {
+		EngineResult.Call missing = documentCall("role1#11", 1, 404);
+		save(List.of(missing, documentCall("role1#11", 2, 200)), missing);
+		assertThat(links).extracting(ScreenEndpoint::getStatusCode).containsExactly(200);
+		assertThat(links).extracting(ScreenEndpoint::getExchangeId).containsOnlyNulls();
+	}
+
+	private static EngineResult.Call documentCall(String role, int id, int status) {
+		return call(role, "/documents/{id}", "load", "GET", "/api/documents/" + id, Map.of(), null, status, JSON, null, null);
+	}
+
+	@Test
+	@DisplayName("보냈는데 응답이 없으면 0, 막아서 보내지 않았으면 null이다")
+	void separatesNoResponseFromBlocked() {
+		saveLinks(2, status(1, 1, 0), blocked(2));
+		assertThat(links).extracting(ScreenEndpoint::getStatusCode).containsExactly(0, null);
+	}
+
+	@Test
+	@DisplayName("화면 5개 이상이면서 절반 이상에서 부르는 API만 공통 요청으로 표시한다")
+	void marksCommon() {
+		// API 1은 10개 중 5개, API 2는 10개 중 4개, API 3은 화면 하나에서 여러 번
+		List<EngineResult.Call> calls = new ArrayList<>();
+		IntStream.rangeClosed(1, 5).forEach(screen -> calls.add(status(screen, 1, 200)));
+		IntStream.rangeClosed(6, 9).forEach(screen -> calls.add(status(screen, 2, 200)));
+		IntStream.rangeClosed(1, 6).forEach(i -> calls.add(status(10, 3, 200)));
+		saveLinks(10, calls.toArray(EngineResult.Call[]::new));
+		verify(endpoints).markCommon(Set.of(1001L));
+	}
+
+	@Test
+	@DisplayName("5개 화면에서 불러도 절반이 안 되거나, 모든 화면에서 불러도 5개가 안 되면 공통 요청이 아니다")
+	void doesNotMarkCommon() {
+		List<EngineResult.Call> calls = new ArrayList<>();
+		IntStream.rangeClosed(1, 5).forEach(screen -> calls.add(status(screen, 1, 200)));
+		IntStream.rangeClosed(6, 11).forEach(screen -> calls.add(status(screen, screen, 200)));
+		saveLinks(11, calls.toArray(EngineResult.Call[]::new));
+		saveLinks(4, status(1, 1, 200), status(2, 1, 200), status(3, 1, 200), status(4, 1, 200));
+		verify(endpoints, never()).markCommon(any());
+	}
+
+	private static EngineResult.Call status(int screen, int api, int status) {
+		return call("role1#11", "/s" + screen, "load", "GET", "/api/a" + api, Map.of(), null, status, JSON, null, null);
+	}
+
+	private static EngineResult.Call blocked(int screen) {
+		return call("role1#11", "/s" + screen, "load", "GET", "/api/a1", Map.of(), null, 0, Map.of(), null, "EXCLUDED");
+	}
+
+	/** 화면 /s1의 번호는 1, API /api/a1의 번호는 1001 */
+	private void saveLinks(int screenCount, EngineResult.Call... calls) {
+		Map<String, Long> screenIds = new HashMap<>();
+		IntStream.rangeClosed(1, screenCount).forEach(i -> screenIds.put("/s" + i, (long) i));
+		Map<String, Long> endpointIds = new HashMap<>();
+		IntStream.rangeClosed(1, 20).forEach(i -> endpointIds.put("GET /api/a" + i, 1000L + i));
+		saver.save(dir, new EngineResult(List.of(), List.of(), null, List.of(calls)), ROLES, Set.of(), screenIds, endpointIds);
 	}
 
 	private void save(List<EngineResult.Call> calls, EngineResult.Call... picked) {
