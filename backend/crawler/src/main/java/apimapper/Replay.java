@@ -186,10 +186,10 @@ final class Replay {
         row.calls.add(x);
         return r;
     }
-    /** 응답으로 있는 것이 확인된 탐침만: 성공했거나, 값이 틀렸다고 답한 것. 오류(5xx)와 거부만 받은 것은 진짜인지 알 수 없다. 역할별 404 와 500번대는 마지막에 고른 주소로 보낸 것만 남긴다 */
+    /** 응답으로 있는 것이 확인된 탐침만: 성공했거나, 값이 틀렸거나 권한이 없다고 답한 것. 401 과 오류(5xx)만 받은 것은 진짜인지 알 수 없다. 역할별 404 와 500번대는 마지막에 고른 주소로 보낸 것만 남긴다 */
     static List<Exchange> proven(ProbeRow row) {
         List<Exchange> all; synchronized (row.calls) { all = new ArrayList<>(row.calls); }
-        if (!row.exists || row.roles.values().stream().noneMatch(c -> truthy(c.differs) && c.result.matches("ALLOW|CLIENT_\\d+"))) return List.of();
+        if (!row.exists || row.roles.values().stream().noneMatch(c -> truthy(c.differs) && c.result.matches("ALLOW|CLIENT_\\d+|DENY_403|DENY_BODY"))) return List.of();
         all.removeIf(x -> { Cell c = row.roles.get(x.role); return (x.status == 404 || x.status >= 500) && !x.url.equals(c != null && c.url != null ? c.url : row.url); });
         all.sort(Comparator.comparingInt(x -> x.status < 300 ? 0 : 1));
         return all;
