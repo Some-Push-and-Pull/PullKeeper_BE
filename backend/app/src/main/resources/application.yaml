@@ -40,6 +40,12 @@ app:
   # 로그인을 만들기 전까지 쓰는 임시 회원. 배포할 때 켜면 누구나 들어온다
   dev-user: ${DEV_USER:false}
   target-account-key: ${TARGET_ACCOUNT_KEY}
+  # 아이디, 비밀번호 찾기 메일. 적지 않으면 로컬 메일 확인 도구(Mailpit)로 보낸다
+  mail:
+    host: ${MAIL_HOST:localhost}
+    port: ${MAIL_PORT:1025}
+    username: ${MAIL_USERNAME:}
+    password: ${MAIL_PASSWORD:}
   # 구조 파악 (2.4). 뜻은 CrawlerProperties에 있다
   crawler:
     jar: ${CRAWLER_JAR:}

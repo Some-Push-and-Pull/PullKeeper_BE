@@ -1,8 +1,10 @@
 package com.pullkeeper.auth.controller;
 
+import com.pullkeeper.auth.dto.FindIdRequest;
 import com.pullkeeper.auth.dto.LoginRequest;
 import com.pullkeeper.auth.dto.SignupRequest;
 import com.pullkeeper.auth.dto.TokenResponse;
+import com.pullkeeper.auth.service.AccountRecoveryService;
 import com.pullkeeper.auth.service.AuthService;
 import com.pullkeeper.auth.service.IssuedTokens;
 import com.pullkeeper.common.exception.BusinessException;
@@ -30,6 +32,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class AuthController {
 
 	private final AuthService authService;
+	private final AccountRecoveryService accountRecoveryService;
 	private final RefreshTokenCookie refreshTokenCookie;
 
 	/** 이미 가입된 이메일이어도 같은 응답. 만든 회원의 정보를 넣으면 가입 여부가 드러남 */
@@ -73,6 +76,15 @@ public class AuthController {
 		return ResponseEntity.ok()
 				.header(HttpHeaders.SET_COOKIE, refreshTokenCookie.clear(servletRequest).toString())
 				.body(ApiResponse.empty());
+	}
+
+	/** 가입한 이메일이든 아니든 같은 응답. 아이디는 메일로만 보냄 */
+	@Operation(summary = "AUTH-006 아이디를 메일로 받기")
+	@PostMapping("/find-id")
+	@ResponseStatus(HttpStatus.ACCEPTED)
+	public ApiResponse<Void> findId(@Valid @RequestBody FindIdRequest request) {
+		accountRecoveryService.sendLoginId(request.email());
+		return ApiResponse.empty();
 	}
 
 	private ResponseEntity<ApiResponse<TokenResponse>> withCookie(HttpServletRequest servletRequest,
