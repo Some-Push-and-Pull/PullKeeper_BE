@@ -100,6 +100,33 @@ public class SelfTest {
         System.out.println("ok 기술 스택 식별과 추가 요청 횟수");
     }
 
+    /** 종류에 맞는 수집 설정 고르기와 적용 (T60) */
+    static void site() throws Exception {
+        String spa = "<div id=\"root\"></div><script type=\"module\" src=\"a.js\"></script>";
+        var s = srv(x -> {
+            String p = x.getRequestURI().getPath(); String to = Map.of("/", "/app/", "/far", "http://out.invalid/", "/no", "/ex/a", "/loop", "/loop").get(p);
+            if (to != null) { x.getResponseHeaders().add("location", to); send(x, 302, ""); return; }
+            send(x, p.startsWith("/api") ? 404 : 200, p.equals("/app/") ? spa : p.equals("/app/a.js") ? "f('/api/docs')" : p.equals("/ssr") ? "<div id=\"app\">" + "글".repeat(500) + "</div>" : "");
+        });
+        Cfg c = new Cfg(); String base = "http://127.0.0.1:" + s.getAddress().getPort(); c.scope = List.of("127.0.0.1"); c.discover.probeWellKnown = false; c.excluded = Guard.rules(List.of("/ex/*")); Guard.active = c;
+        // 첫 주소가 넘어가면 도착한 화면으로 판별하고, 스크립트도 그 주소를 기준으로 찾는다
+        c.target = base + "/"; var f = Discover.fingerprint(c);
+        eq(f.landed, base + "/app/"); eq(f.type.startsWith("SPA"), true); eq(f.siteProfile + " " + f.appliedProfile, "spa spa"); eq(f.siteProfileReason.contains("reactRoot"), true); eq(Discover.scanBundles(c, f).candidates.get(0).path, "/api/docs");
+        // 모르면 혼합형을 고르고 이번에는 SPA 설정으로 돈다. 범위 밖과 제외 범위로는 따라가지 않는다
+        c.target = base + "/ssr"; f = Discover.fingerprint(c); eq(f.landed, null); eq(f.siteProfile + " " + f.appliedProfile, "hybrid spa");
+        for (String p : List.of("/far", "/no", "/loop")) { c.target = base + p; f = Discover.fingerprint(c); eq(f.landed, null); eq(f.status, 302); eq(f.siteProfile, "hybrid"); }
+        Guard.active = null; s.stop(0);
+
+        // 설정 파일에 적은 값이 먼저고, 안전 모드 같은 값은 종류별 설정이 바꾸지 못한다
+        for (String n : List.of("spa", "ssr", "hybrid")) for (var e : Map.of("crawl", List.of("maxPagesPerRole", "maxActionsPerRole", "maxMinutesPerRole", "maxClicksPerPage"), "discover", List.of("jsBundles", "useKatana")).entrySet())
+            for (var it = Util.M.readTree(Cfg.root().resolve("profiles/site-" + n + ".json").toFile()).path(e.getKey()).fieldNames(); it.hasNext(); ) eq(e.getValue().contains(it.next()), true);
+        java.nio.file.Path cf = java.nio.file.Files.createTempFile("site", ".json");
+        java.nio.file.Files.writeString(cf, "{\"target\":\"http://h/\",\"crawl\":{\"readOnly\":true,\"maxPagesPerRole\":7}}");
+        Cfg l = Cfg.load(cf); l.site("spa"); java.nio.file.Files.delete(cf);
+        eq(l.crawl.maxPagesPerRole + " " + l.crawl.maxActionsPerRole + " " + l.crawl.maxMinutesPerRole + " " + l.crawl.readOnly + " " + l.discover.useKatana, "7 1200 25.0 true false");
+        System.out.println("ok 사이트 종류별 수집 설정");
+    }
+
     static ScreenAccess.Look look(String u, ScreenAccess.Kind k) { return new ScreenAccess.Look("http://h" + u, k, "이유", null); }
     static Model.Summary seen(String role, ScreenAccess.Look... ls) {
         var s = new Model.Summary(); s.role = role; s.ok = true; s.pagesVisited = Arrays.stream(ls).map(l -> Crawl.pageKey(l.url())).distinct().toList();
@@ -382,7 +409,7 @@ public class SelfTest {
 
         guard();
         mask();
-        stack();
+        stack(); site();
         access(); shots();
         replay(); safe(true); safe(false); screens("/login"); screens("/signin");
 
