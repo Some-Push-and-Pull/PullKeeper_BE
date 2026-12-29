@@ -2,11 +2,14 @@ package com.pullkeeper.auth.controller;
 
 import com.pullkeeper.auth.dto.FindIdRequest;
 import com.pullkeeper.auth.dto.LoginRequest;
+import com.pullkeeper.auth.dto.PasswordResetConfirmRequest;
+import com.pullkeeper.auth.dto.PasswordResetRequest;
 import com.pullkeeper.auth.dto.SignupRequest;
 import com.pullkeeper.auth.dto.TokenResponse;
 import com.pullkeeper.auth.service.AccountRecoveryService;
 import com.pullkeeper.auth.service.AuthService;
 import com.pullkeeper.auth.service.IssuedTokens;
+import com.pullkeeper.auth.service.PasswordResetService;
 import com.pullkeeper.common.exception.BusinessException;
 import com.pullkeeper.common.response.ApiResponse;
 import io.swagger.v3.oas.annotations.Operation;
@@ -33,6 +36,7 @@ public class AuthController {
 
 	private final AuthService authService;
 	private final AccountRecoveryService accountRecoveryService;
+	private final PasswordResetService passwordResetService;
 	private final RefreshTokenCookie refreshTokenCookie;
 
 	/** 이미 가입된 이메일이어도 같은 응답. 만든 회원의 정보를 넣으면 가입 여부가 드러남 */
@@ -84,6 +88,23 @@ public class AuthController {
 	@ResponseStatus(HttpStatus.ACCEPTED)
 	public ApiResponse<Void> findId(@Valid @RequestBody FindIdRequest request) {
 		accountRecoveryService.sendLoginId(request.email());
+		return ApiResponse.empty();
+	}
+
+	/** 아이디와 이메일이 맞든 틀리든 같은 응답 */
+	@Operation(summary = "AUTH-007 비밀번호 재설정 링크 받기")
+	@PostMapping("/password-reset")
+	@ResponseStatus(HttpStatus.ACCEPTED)
+	public ApiResponse<Void> sendPasswordResetLink(@Valid @RequestBody PasswordResetRequest request) {
+		passwordResetService.sendLink(request);
+		return ApiResponse.empty();
+	}
+
+	/** 새 토큰을 주지 않으므로 다시 로그인해야 함 */
+	@Operation(summary = "AUTH-008 새 비밀번호 정하기")
+	@PostMapping("/password-reset/confirm")
+	public ApiResponse<Void> changePassword(@Valid @RequestBody PasswordResetConfirmRequest request) {
+		passwordResetService.changePassword(request);
 		return ApiResponse.empty();
 	}
 

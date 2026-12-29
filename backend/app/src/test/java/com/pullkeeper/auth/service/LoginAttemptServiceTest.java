@@ -12,6 +12,7 @@ import static org.mockito.Mockito.when;
 
 import com.pullkeeper.auth.AuthErrorCode;
 import com.pullkeeper.common.exception.BusinessException;
+import java.util.List;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -54,6 +55,13 @@ class LoginAttemptServiceTest {
 
 		service.recordSuccess(ID);
 		verify(redis).delete("login:failure:" + Sha256.hex(ID));
+	}
+
+	@Test
+	@DisplayName("비밀번호를 새로 정하면 실패 횟수와 잠금을 모두 지운다")
+	void resetClearsLock() {
+		service.reset(ID);
+		verify(redis).delete(List.of("login:failure:" + Sha256.hex(ID), "login:lock:" + Sha256.hex(ID)));
 	}
 
 	@Test
