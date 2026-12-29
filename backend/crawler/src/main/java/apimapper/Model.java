@@ -9,6 +9,7 @@ public final class Model {
         public String role, page, action, method, url, resourceType, postData, resBody, blockReason;
         public Map<String, String> reqHeaders = Map.of(), resHeaders = Map.of();
         public int status; public Boolean held; public long ts;
+        /** 진입 판정을 하려고 연 화면의 요청. 그 역할이 쓰는 API 로 세지 않는다 */ @JsonIgnore public boolean forced;
         boolean isHeld() { return Boolean.TRUE.equals(held); }
     }
     /** 화면에서 찾은 누를 수 있는 요소 */
@@ -27,7 +28,20 @@ public final class Model {
         public Map<String, String> screens = new LinkedHashMap<>();
         public int actions, apiCalls, relogins, retries, hoverHits, shellSkips, blockedFixes, fileHits, dryRuns, learnedDanger, revisits, held, writes, writeFails, seconds;
         public Integer selfDestroyClicked;
+        // 진입 판정에 쓰고 03-crawls.json 에는 적지 않는 값
+        /** 경로 틀 → 주소 → 연 결과 */ @JsonIgnore public Map<String, Map<String, ScreenAccess.Look>> looks = new LinkedHashMap<>();
+        /** 화면 → 캡처한 시각 */ @JsonIgnore public Map<String, String> shotAt = new LinkedHashMap<>();
+        @JsonIgnore public Blank blank;
     }
+    /** 없는 주소를 연 화면의 모양 (3.1.5). status-404.json 한 줄 */
+    @JsonInclude(JsonInclude.Include.ALWAYS)
+    public static class Blank {
+        public String role, arrivedUrl, text, structureHash; public int status;
+        /** 비교에 쓰는 글자. 첫 화면을 대신 주거나 다른 곳으로 보내는 웹이면 null */ @JsonIgnore public Map<String, Integer> words;
+    }
+    /** 역할 하나와 화면 하나의 진입 결과 (3.7.4). screen-access.json 한 줄 */
+    @JsonInclude(JsonInclude.Include.ALWAYS)
+    public static class Access { public String role, template, url, access; public boolean isEstimated; public String reason, redirectTo; public List<String> blockedUrls = List.of(); public String capture, capturedAt; }
     public static class Sample {
         public String role, page, action, url, method, postData, resBody, blockReason; public int status;
         public Map<String, String> reqHeaders, resHeaders; @JsonIgnore public Map<String, String> rawReqHeaders = Map.of();

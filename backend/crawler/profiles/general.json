@@ -157,6 +157,22 @@
     "decline",
     "deny"
   ],
+  "deniedWords": [
+    "권한이 없",
+    "권한이 부족",
+    "권한이 필요",
+    "접근 권한",
+    "접근이 거부",
+    "접근이 제한",
+    "접근할 수 없",
+    "만 이용할 수 있",
+    "만 접근할 수 있",
+    "access denied",
+    "permission denied",
+    "forbidden",
+    "unauthorized",
+    "not authorized"
+  ],
   "writeHoldExemptPath": "refresh|token|login|signin|session",
   "probe": {
     "_comment": "숨은 API 사전 탐침(강제 탐색). 관찰된 경로 묶음마다 아래 단어를 붙여 GET으로 존재만 확인한다. 상태를 바꾸는 단어(logout, delete 등)는 넣지 않는다.",
