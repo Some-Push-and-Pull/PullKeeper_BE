@@ -50,5 +50,7 @@ app:
     stall-limit: 10m
 
 springdoc:
+  # 이름이 같은 응답 클래스를 Swagger가 하나로 합치지 않게 함
+  use-fqn: true
   api-docs.enabled: ${SWAGGER_ENABLED:false}
   swagger-ui.enabled: ${SWAGGER_ENABLED:false}
