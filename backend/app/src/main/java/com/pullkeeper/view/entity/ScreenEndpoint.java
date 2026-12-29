@@ -45,6 +45,9 @@ public class ScreenEndpoint {
 	@Column(nullable = false)
 	private TriggerKind triggerKind;
 
+	/** 이 화면에서 받은 응답 코드. 0은 응답 없음, null은 보내지 않음 */
+	private Integer statusCode;
+
 	/** 요소 ID (ui_elements.id) */
 	private Long uiElementId;
 

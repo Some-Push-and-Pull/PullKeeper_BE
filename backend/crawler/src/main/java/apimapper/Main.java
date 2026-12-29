@@ -95,6 +95,7 @@ public final class Main {
         CompletableFuture.allOf(IntStream.range(0, Math.max(1, cfg.crawl.parallelRoles)).mapToObj(w -> thread("crawl-" + w, () -> { for (int i; (i = next.getAndIncrement()) < todo.size(); ) { one.accept(i); startDisp.run(); } })).toArray(CompletableFuture[]::new)).join();
         startDisp.run();
         for (Done d : done) { exchanges.addAll(d.sink); crawls.add(d.sum); }
+        openRest(todo);
 
         if (!cfg.crawl.consumeKeywords.isEmpty() && !cfg.crawl.readOnly) { // 안전 모드에서는 크롤 중의 모의 실행이 이미 기록했다. 상태 변경 단계: 미뤄 둔 수락, 거절, 반려, 마감을 권한마다 실행 (재검증 전)
             Progress.stage("disposable");
@@ -120,6 +121,30 @@ public final class Main {
             writeJson(f("03-exchanges.json"), exchanges);
         }
     }
+    /** 모든 역할이 찾은 화면을 모아, 역할마다 아직 열지 않은 화면만 연다 (3.7.4). 상태 변경과 삭제가 화면을 바꾸기 전에 한다 */
+    static void openRest(List<Cfg.Role> todo) {
+        List<Summary> known = crawls.stream().filter(c -> c.ok && cfg.roles.stream().anyMatch(r -> r.name.equals(c.role))).toList();
+        known.stream().filter(c -> cfg.roles.stream().anyMatch(r -> r.name.equals(c.role) && (r.username == null || r.username.isEmpty()))).forEach(c -> ScreenAccess.asLogin(c, cfg));
+        Map<Summary, Map<String, List<String>>> rest = new IdentityHashMap<>();
+        known.forEach(c -> rest.put(c, ScreenAccess.rest(c, known)));
+        List<List<Exchange>> sinks = todo.stream().map(r -> (List<Exchange>) new ArrayList<Exchange>()).toList(); AtomicInteger next = new AtomicInteger();
+        CompletableFuture.allOf(IntStream.range(0, Math.max(1, cfg.crawl.parallelRoles)).mapToObj(w -> thread("open-" + w, () -> { for (int i; (i = next.getAndIncrement()) < todo.size(); ) {
+            Cfg.Role r = todo.get(i); Summary c = known.stream().filter(x -> x.role.equals(r.name)).findFirst().orElse(null);
+            if (c == null || rest.get(c).isEmpty()) continue;
+            try (Session b = new Session(cfg)) { new Crawl(cfg, r, sinks.get(i)).openRest(b.browser, c, rest.get(c)); }
+        } })).toArray(CompletableFuture[]::new)).join();
+        sinks.forEach(exchanges::addAll);
+        writeJson(f("03-exchanges.json"), exchanges); writeJson(f("03-crawls.json"), crawls);
+        writeJson(f("status-404.json"), Stream.concat(readJson(f("status-404.json"), new TypeReference<List<Blank>>() {}, List.of()).stream().filter(b -> todo.stream().noneMatch(r -> r.name.equals(b.role))), known.stream().map(c -> c.blank).filter(b -> b != null && b.arrivedUrl != null)).toList());
+        saveAccess();
+    }
+    static void saveAccess() {
+        List<Access> rows = ScreenAccess.rows(cfg.roles.stream().map(r -> r.name).toList(), crawls, readJson(f("screen-access.json"), new TypeReference<List<Access>>() {}, List.of()));
+        writeJson(f("screen-access.json"), rows);
+        log("[access] 역할별 화면 진입 " + rows.size() + "칸: " + rows.stream().collect(Collectors.groupingBy(a -> a.access, TreeMap::new, Collectors.counting())));
+    }
+    /** 진입 판정을 하려고 연 화면의 요청은 그 역할이 쓰는 API 가 아니다. 세면 권한 의심 표시가 사라진다 */
+    static List<Exchange> used(List<Exchange> xs) { return xs.stream().filter(x -> !x.forced).toList(); }
     /** 비밀번호 변경과 탈퇴가 있을 만한 화면 */
     static List<String> focus(List<Summary> known) {
         Pattern acct = rx("비밀번호|password|reset|초기화|탈퇴|withdraw|계정|account");
@@ -165,11 +190,15 @@ public final class Main {
         }
 
         Progress.stage("normalize");
-        List<Endpoint> all = Normalize.buildInventory(exchanges);
+        List<Endpoint> all = Normalize.buildInventory(used(exchanges));
+        Set<String> usedKeys = all.stream().map(e -> e.key).collect(Collectors.toSet());
+        List<String> unused = exchanges.stream().filter(x -> x.forced).map(x -> endpointKey(x.method, x.url)).distinct().filter(k -> !usedKeys.contains(k)).toList();
+        if (!unused.isEmpty()) log("[normalize] 진입 판정 중에만 나온 API " + unused.size() + "개는 inventory.json 에 넣지 않음: " + String.join(", ", unused.stream().limit(20).toList()));
         String prefix = Normalize.guessApiPrefix(all);
         List<Endpoint> noise = all.stream().filter(e -> isNoise(e, prefix)).toList();
         if (!noise.isEmpty()) log("[normalize] 가짜 화면에서 나온 잡음 엔드포인트 " + noise.size() + "개 제외: " + noise.stream().map(e -> e.key).collect(Collectors.joining(", ")));
         dropFakeScreens(noise, prefix);
+        if (only == null) saveAccess();
         List<Endpoint> inv = all.stream().filter(e -> !isNoise(e, prefix)).toList();
         List<Candidate> cands = candidates(inv, df, prefix);
         log("[normalize] 엔드포인트 " + inv.size() + "개 (호출 " + exchanges.size() + "건), API 접두사=" + (prefix.isEmpty() ? "-" : prefix) + ", 미관찰 후보 " + cands.size() + "개");
@@ -193,7 +222,7 @@ public final class Main {
         List<Exchange> extra = !late.isEmpty() ? late : readJson(f("05-destructive-exchanges.json"), XS, List.of());
         if (!extra.isEmpty()) {
             Set<String> before = Stream.concat(inv.stream().map(e -> e.key), rp.results.stream().map(r -> r.key)).collect(Collectors.toSet());
-            List<Exchange> both = new ArrayList<>(exchanges); both.addAll(extra);
+            List<Exchange> both = new ArrayList<>(used(exchanges)); both.addAll(extra);
             inv = Normalize.buildInventory(both).stream().filter(e -> !isNoise(e, prefix)).toList();
             for (Endpoint e : inv) {
                 if (before.contains(e.key)) continue;

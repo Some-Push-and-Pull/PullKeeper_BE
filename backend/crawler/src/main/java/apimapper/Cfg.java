@@ -50,8 +50,11 @@ public class Cfg implements Cloneable {
     transient List<Guard.Rule> excluded = List.of();
     transient Guard.Owned owned = new Guard.Owned(); // 도구가 만든 데이터. 여러 계정 스레드가 같이 쓴다
     transient Probe probe = new Probe();
-    transient Pattern exemptRx, SUBMIT, CANCEL, EXIT;
+    transient Pattern exemptRx, SUBMIT, CANCEL, EXIT, DENIED = Util.rx("(?!)");
     transient String apiPrefix = "";
+    /** 로그인할 때 찾은 로그인 화면의 주소와 글. 비로그인의 화면 진입 판정에도 쓴다 */
+    record LoginPage(String url, Map<String, Integer> words) {}
+    transient List<LoginPage> loginPages = new java.util.concurrent.CopyOnWriteArrayList<>();
     transient ValueStore store;
     transient List<String> paramRoutes = List.of();
     transient Set<String> learnedDanger = ConcurrentHashMap.newKeySet(); // 여러 계정 스레드가 같이 쓴다
@@ -85,6 +88,7 @@ public class Cfg implements Cloneable {
         c.SUBMIT = wordsRegex(words(g, p, "submitWords"));
         c.CANCEL = wordsRegex(words(g, p, "cancelWords"));
         c.EXIT = wordsRegex(words(g, p, "exitWords"));
+        c.DENIED = wordsRegex(words(g, p, "deniedWords"));
         c.probe = Util.M.treeToValue(g.path("probe"), Probe.class);
         if (p.has("probe")) Util.M.readerForUpdating(c.probe).readValue(p.get("probe"));
         c.exemptRx = Util.rx(p.path("writeHoldExemptPath").asText(g.path("writeHoldExemptPath").asText("refresh|token|login")));

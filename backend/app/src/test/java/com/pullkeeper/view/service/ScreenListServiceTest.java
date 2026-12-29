@@ -14,20 +14,16 @@ import com.pullkeeper.crawl.service.CrawlRunAccess;
 import com.pullkeeper.view.dto.ScreenListResponse.Item;
 import com.pullkeeper.view.dto.ScreenListResponse.View;
 import com.pullkeeper.view.entity.AccessResult;
-import com.pullkeeper.view.entity.BlockReason;
 import com.pullkeeper.view.entity.Endpoint;
 import com.pullkeeper.view.entity.EndpointRoleAccess;
-import com.pullkeeper.view.entity.Exchange;
 import com.pullkeeper.view.entity.Screen;
 import com.pullkeeper.view.entity.ScreenAccess;
 import com.pullkeeper.view.entity.ScreenEndpoint;
 import com.pullkeeper.view.entity.ScreenLabel;
 import com.pullkeeper.view.entity.ScreenRoleView;
 import com.pullkeeper.view.entity.TriggerKind;
-import com.pullkeeper.view.entity.UnknownReason;
 import com.pullkeeper.view.repository.EndpointRepository;
 import com.pullkeeper.view.repository.EndpointRoleAccessRepository;
-import com.pullkeeper.view.repository.ExchangeRepository;
 import com.pullkeeper.view.repository.ScreenEndpointRepository;
 import com.pullkeeper.view.repository.ScreenLabelRepository;
 import com.pullkeeper.view.repository.ScreenRepository;
@@ -54,9 +50,8 @@ class ScreenListServiceTest {
 	private final ScreenEndpointRepository screenEndpoints = mock(ScreenEndpointRepository.class);
 	private final EndpointRoleAccessRepository accesses = mock(EndpointRoleAccessRepository.class);
 	private final EndpointRepository endpoints = mock(EndpointRepository.class);
-	private final ExchangeRepository exchanges = mock(ExchangeRepository.class);
 	private final ScreenListService service = new ScreenListService(runAccess, screens, labels,
-			new ScreenSummaries(screenRoleViews, screenEndpoints, accesses, endpoints, exchanges));
+			new ScreenSummaries(screenRoleViews, screenEndpoints, accesses, endpoints));
 
 	@BeforeEach
 	void setUp() {
@@ -76,9 +71,8 @@ class ScreenListServiceTest {
 		return ScreenEndpoint.builder().screenId(1L).endpointId(endpointId).targetRoleId(roleId).triggerKind(trigger).build();
 	}
 
-	private static EndpointRoleAccess access(Long endpointId, Long roleId, AccessResult result, UnknownReason reason) {
-		return EndpointRoleAccess.builder().endpointId(endpointId).targetRoleId(roleId).result(result).unknownReason(reason)
-				.build();
+	private static EndpointRoleAccess access(Long endpointId, Long roleId, AccessResult result) {
+		return EndpointRoleAccess.builder().endpointId(endpointId).targetRoleId(roleId).result(result).build();
 	}
 
 	private void oneScreen(List<ScreenRoleView> rows, List<ScreenEndpoint> links, List<EndpointRoleAccess> results) {
@@ -117,8 +111,8 @@ class ScreenListServiceTest {
 		oneScreen(List.of(view(ADMIN, null), view(STAFF, null)),
 				List.of(link(501L, ADMIN, TriggerKind.ENTRY), link(501L, STAFF, TriggerKind.ENTRY),
 						link(501L, ADMIN, TriggerKind.CLICK), link(502L, ADMIN, TriggerKind.CLICK)),
-				List.of(access(501L, ADMIN, AccessResult.ALLOWED, null), access(502L, ADMIN, AccessResult.ALLOWED, null),
-						access(501L, STAFF, AccessResult.ALLOWED, null), access(502L, STAFF, AccessResult.FORBIDDEN, null)));
+				List.of(access(501L, ADMIN, AccessResult.ALLOWED), access(502L, ADMIN, AccessResult.ALLOWED),
+						access(501L, STAFF, AccessResult.ALLOWED), access(502L, STAFF, AccessResult.FORBIDDEN)));
 		assertThat(only().endpointTotal()).isEqualTo(2);
 		assertThat(only().views()).extracting(View::allowedEndpoints).containsExactly(2, 1);
 	}
@@ -130,27 +124,25 @@ class ScreenListServiceTest {
 		assertThat(only().views()).extracting(View::hasCapture).containsExactly(true, false);
 	}
 
-	/** 화면을 열 때 API마다 한 번씩 요청해 받은 상태 코드. null은 응답이 없는 요청 */
-	private boolean allFailed(Integer... statuses) {
-		List<Exchange> sent = new ArrayList<>();
-		for (Integer status : statuses) {
-			sent.add(Exchange.builder().id(900L + sent.size()).statusCode(status).build());
-		}
-		return allFailed(sent);
+	private static ScreenEndpoint sent(Long endpointId, Long roleId, TriggerKind trigger, Integer status) {
+		return ScreenEndpoint.builder().screenId(1L).endpointId(endpointId).targetRoleId(roleId).triggerKind(trigger)
+				.statusCode(status).build();
 	}
 
-	private boolean allFailed(List<Exchange> sent) {
-		oneScreen(List.of(view(ADMIN, null)), sent.stream().map(exchange -> ScreenEndpoint.builder().screenId(1L)
-				.endpointId(exchange.getId() - 400).targetRoleId(ADMIN).triggerKind(TriggerKind.ENTRY)
-				.exchangeId(exchange.getId()).build()).toList(), List.of());
-		when(exchanges.findAllById(any())).thenReturn(sent);
+	/** 화면을 열 때 API 501번부터 차례로 하나씩 받은 응답 코드. 0은 응답 없음, null은 보내지 않음 */
+	private boolean allFailed(Integer... statuses) {
+		List<ScreenEndpoint> links = new ArrayList<>();
+		for (Integer status : statuses) {
+			links.add(sent(501L + links.size(), ADMIN, TriggerKind.ENTRY, status));
+		}
+		oneScreen(List.of(view(ADMIN, null)), links, List.of());
 		return only().views().get(0).allRequestsFailed();
 	}
 
 	@Test
-	@DisplayName("401, 403이 아닌 400번대, 500번대, 응답 없음만 있으면 모두 실패다")
+	@DisplayName("401과 403이 아닌 400번대, 500번대, 응답 없음만 있을 때 모두 실패다")
 	void marksAllFailed() {
-		assertThat(allFailed(400, 404, 500, null)).isTrue();
+		assertThat(allFailed(400, 404, 500, 0)).isTrue();
 		assertThat(allFailed(404, 200)).isFalse();
 		assertThat(allFailed(404, 302)).isFalse();
 	}
@@ -165,46 +157,29 @@ class ScreenListServiceTest {
 	@Test
 	@DisplayName("보내지 않은 요청은 빼고 판단하고, 남는 요청이 없으면 모두 실패가 아니다")
 	void ignoresNotSent() {
-		Exchange blocked = Exchange.builder().id(910L).blockReason(BlockReason.SAFE_MODE).build();
-		assertThat(allFailed(List.of(blocked, Exchange.builder().id(911L).statusCode(500).build()))).isTrue();
-		assertThat(allFailed(List.of(blocked))).isFalse();
+		assertThat(allFailed(null, 500)).isTrue();
+		assertThat(allFailed((Integer) null)).isFalse();
 		assertThat(allFailed()).isFalse();
 	}
 
 	@Test
 	@DisplayName("공통 요청은 빼고 판단한다")
 	void ignoresCommon() {
-		when(endpoints.findAllById(any())).thenReturn(List.of(Endpoint.builder().id(500L).common(true).build(),
-				Endpoint.builder().id(501L).build()));
+		when(endpoints.findAllById(any())).thenReturn(List.of(Endpoint.builder().id(501L).common(true).build(),
+				Endpoint.builder().id(502L).build()));
 		assertThat(allFailed(200, 500)).isTrue();
 		assertThat(allFailed(500, 200)).isFalse();
 		assertThat(allFailed(500)).isFalse();
 	}
 
 	@Test
-	@DisplayName("다른 역할의 요청과 클릭해서 나간 요청은 보지 않는다")
+	@DisplayName("그 역할로 화면을 열 때 나간 요청만 보고, 같은 API가 다른 곳에서 성공한 것은 보지 않는다")
 	void usesOnlyEntryOfRole() {
 		oneScreen(List.of(view(ADMIN, null), view(STAFF, null)),
-				List.of(link(501L, ADMIN, TriggerKind.ENTRY), link(502L, ADMIN, TriggerKind.CLICK),
-						link(501L, STAFF, TriggerKind.ENTRY)),
-				List.of(access(501L, ADMIN, AccessResult.UNKNOWN, UnknownReason.SERVER_ERROR),
-						access(502L, ADMIN, AccessResult.ALLOWED, null), access(501L, STAFF, AccessResult.ALLOWED, null)));
+				List.of(sent(501L, ADMIN, TriggerKind.ENTRY, 500), sent(502L, ADMIN, TriggerKind.CLICK, 200),
+						sent(501L, STAFF, TriggerKind.ENTRY, 200)),
+				List.of(access(501L, ADMIN, AccessResult.ALLOWED), access(501L, STAFF, AccessResult.ALLOWED)));
 		assertThat(only().views()).extracting(View::allRequestsFailed).containsExactly(true, false);
-	}
-
-	@Test
-	@DisplayName("저장한 요청이 없으면 그 역할의 권한 판정으로 대신한다")
-	void fallsBackToAccess() {
-		oneScreen(List.of(view(ADMIN, null), view(STAFF, null), view(8L, null)),
-				List.of(link(501L, ADMIN, TriggerKind.ENTRY), link(502L, ADMIN, TriggerKind.ENTRY),
-						link(501L, STAFF, TriggerKind.ENTRY), link(502L, STAFF, TriggerKind.ENTRY),
-						link(502L, 8L, TriggerKind.ENTRY)),
-				List.of(access(501L, ADMIN, AccessResult.UNKNOWN, UnknownReason.NOT_FOUND),
-						access(502L, ADMIN, AccessResult.UNKNOWN, UnknownReason.NOT_SENT),
-						access(501L, STAFF, AccessResult.UNKNOWN, UnknownReason.NOT_FOUND),
-						access(502L, STAFF, AccessResult.FORBIDDEN, null),
-						access(502L, 8L, AccessResult.UNKNOWN, UnknownReason.NOT_SENT)));
-		assertThat(only().views()).extracting(View::allRequestsFailed).containsExactly(true, false, false);
 	}
 
 	@Test

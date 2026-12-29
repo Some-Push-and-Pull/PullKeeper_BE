@@ -66,4 +66,19 @@ public class TargetAccount {
 	@UpdateTimestamp
 	@Column(secondPrecision = 0, nullable = false)
 	private LocalDateTime updatedAt;
+
+	public void change(String alias, String loginId, boolean disposable) {
+		this.alias = alias;
+		this.loginId = loginId;
+		this.disposable = disposable;
+	}
+
+	public void changePassword(byte[] passwordEnc) {
+		this.passwordEnc = passwordEnc;
+	}
+
+	/** 비밀번호는 남겨 둠. 대기 중인 실행이 이 계정으로 로그인할 수 있음 */
+	public void hide() {
+		hiddenAt = LocalDateTime.now();
+	}
 }

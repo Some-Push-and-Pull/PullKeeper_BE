@@ -15,6 +15,7 @@ import com.pullkeeper.crawl.entity.CrawlRunStatus;
 import com.pullkeeper.project.ProjectErrorCode;
 import com.pullkeeper.project.dto.ProjectCreateRequest;
 import com.pullkeeper.project.dto.ProjectListResponse;
+import com.pullkeeper.project.dto.ProjectUpdateRequest;
 import com.pullkeeper.project.entity.Project;
 import com.pullkeeper.project.entity.RunMode;
 import com.pullkeeper.project.entity.TargetAccount;
@@ -35,7 +36,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
-/** 스프링과 DB 없이 프로젝트의 저장과 조회 규칙만 확인 (2.1.1, 2.1.2) */
+/** 스프링과 DB 없이 프로젝트의 저장, 조회, 수정 규칙만 확인 (2.1.1 ~ 2.1.3) */
 class ProjectServiceTest {
 
 	private static final Long PROJECT = 10L;
@@ -211,6 +212,75 @@ class ProjectServiceTest {
 		assertThat(service.get(PROJECT, ME).excludedPaths()).isEmpty();
 		assertNotFound(PROJECT, OTHER);
 		assertNotFound(999L, ME);
+	}
+
+	/** 이미 구조 파악을 한 번 끝낸 내 프로젝트 */
+	private Project savedProject() {
+		Project project = Project.builder().id(PROJECT).name("원래 이름").targetBaseUrl("http://old.test")
+				.excludedPaths(List.of("/old")).defaultRunMode(RunMode.SAFE).currentCrawlRunId(3L).createdBy(ME).build();
+		when(projects.findByIdAndCreatedBy(PROJECT, ME)).thenReturn(Optional.of(project));
+		return project;
+	}
+
+	private static void assertProject(Project project, String name, String url, List<String> paths, RunMode mode) {
+		assertThat(project.getName()).isEqualTo(name);
+		assertThat(project.getTargetBaseUrl()).isEqualTo(url);
+		assertThat(project.getExcludedPaths()).isEqualTo(paths);
+		assertThat(project.getDefaultRunMode()).isEqualTo(mode);
+		// 마지막으로 성공한 실행과 만든 회원은 고칠 수 없는 칸
+		assertThat(project.getCurrentCrawlRunId()).isEqualTo(3L);
+		assertThat(project.getCreatedBy()).isEqualTo(ME);
+	}
+
+	@Test
+	@DisplayName("보낸 칸만 바뀌고 나머지는 그대로다")
+	void updatesOnlySentFields() {
+		Project project = savedProject();
+
+		assertThat(service.update(PROJECT, new ProjectUpdateRequest(" 새 이름 ", null, null, null), ME).projectId())
+				.isEqualTo(PROJECT);
+		assertProject(project, "새 이름", "http://old.test", List.of("/old"), RunMode.SAFE);
+
+		service.update(PROJECT, new ProjectUpdateRequest(null, null, null, RunMode.FULL), ME);
+		assertProject(project, "새 이름", "http://old.test", List.of("/old"), RunMode.FULL);
+
+		service.update(PROJECT, new ProjectUpdateRequest(null, null, null, null), ME);
+		assertProject(project, "새 이름", "http://old.test", List.of("/old"), RunMode.FULL);
+	}
+
+	@Test
+	@DisplayName("고칠 때도 만들 때와 똑같이 URL과 제외 범위를 정리한다. 제외 범위는 목록 전체를 바꾸고 빈 목록이면 비운다")
+	void normalizesOnUpdate() {
+		Project project = savedProject();
+
+		service.update(PROJECT, new ProjectUpdateRequest(null, "https://new.test/", List.of("admin/*"), null), ME);
+		assertProject(project, "원래 이름", "https://new.test", List.of("/admin/*"), RunMode.SAFE);
+
+		service.update(PROJECT, new ProjectUpdateRequest(null, null, List.of(), null), ME);
+		assertProject(project, "원래 이름", "https://new.test", List.of(), RunMode.SAFE);
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "", "ftp://a.test", "http://" })
+	@DisplayName("URL이 틀리면 함께 보낸 이름도 바뀌지 않는다")
+	void rejectsInvalidUrlOnUpdate(String url) {
+		Project project = savedProject();
+
+		assertThatThrownBy(() -> service.update(PROJECT, new ProjectUpdateRequest("새 이름", url, null, null), ME))
+				.isInstanceOfSatisfying(BusinessException.class,
+						e -> assertThat(e.getErrorCode()).isEqualTo(ProjectErrorCode.INVALID_TARGET_URL));
+		assertProject(project, "원래 이름", "http://old.test", List.of("/old"), RunMode.SAFE);
+	}
+
+	@Test
+	@DisplayName("남의 프로젝트는 고칠 수 없고 404다")
+	void rejectsUpdateOfOthers() {
+		Project project = savedProject();
+
+		assertThatThrownBy(() -> service.update(PROJECT, new ProjectUpdateRequest("새 이름", null, null, null), OTHER))
+				.isInstanceOfSatisfying(BusinessException.class,
+						e -> assertThat(e.getErrorCode()).isEqualTo(ProjectErrorCode.PROJECT_NOT_FOUND));
+		assertThat(project.getName()).isEqualTo("원래 이름");
 	}
 
 	private void assertNotFound(Long projectId, Long userId) {

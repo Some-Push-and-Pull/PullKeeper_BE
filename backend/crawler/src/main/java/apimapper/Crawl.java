@@ -365,10 +365,12 @@ class Crawl {
     }
     /** 어느 화면의 어느 버튼에서 나온 요청인지는 '나가는 순간'의 동작으로 적는다 */
     final Map<Request, String[]> stamps = new WeakHashMap<>();
-    void stamp() { context.onRequest(r -> stamps.put(r, new String[]{state.page, state.action})); }
+    void stamp() { context.onRequest(r -> stamps.put(r, now())); }
+    /** 진입 판정 중에는 열려던 화면이 아니라 지금 보이는 화면으로 적는다. 다른 화면으로 넘어가면 그 화면이 부른 요청이라서다 */
+    private String[] now() { return new String[]{judging && isHttp(page.url()) ? pageKey(page.url()) : state.page, state.action}; }
     Exchange exchange(Request req, Response res, String body) {
         Exchange x = new Exchange();
-        String[] st = stamps.getOrDefault(req, new String[]{state.page, state.action});
+        String[] st = stamps.getOrDefault(req, now());
         x.role = role.name; x.page = st[0]; x.action = st[1]; x.method = req.method(); x.url = req.url(); x.resourceType = req.resourceType();
         x.reqHeaders = new LinkedHashMap<>(or(req::allHeaders, req.headers())); x.postData = bodyOf(req); x.ts = System.currentTimeMillis();
         if (res != null) {
@@ -388,7 +390,7 @@ class Crawl {
     final Map<String, String> screens = new LinkedHashMap<>(), openerUrl = new HashMap<>();
     final Map<String, Set<String>> toggles = new HashMap<>(), headerReveals = new LinkedHashMap<>(), openers = new LinkedHashMap<>(), siblings = new HashMap<>();
     final Set<String> known = new HashSet<>(), forced = new HashSet<>(), notFound = new LinkedHashSet<>(); final Map<String, Integer> freshVisits = new HashMap<>();
-    int lastStatus; boolean loadMiss; Map<String, Integer> noScreen;
+    int lastStatus; boolean loadMiss, stuck, judging; Response lastNav; String leftTo; Blank blank = new Blank(); Summary sum = new Summary();
     final Map<String, int[]> headerReopen = new HashMap<>();
     record Shared(String reqs, Set<String> pages) {}
     final Map<String, Shared> sharedDlg = new HashMap<>();
@@ -480,7 +482,8 @@ class Crawl {
         return x;
     }
 
-    Summary run(Browser browser, List<String> seeds) {
+    /** 브라우저를 준비하고 로그인한다. 실패하면 sum.reason 에 이유가 남는다 */
+    private boolean begin(Browser browser) {
         t0 = System.currentTimeMillis();
         context = browser.newContext(ctxOpts(true));
         Guard.Who who = scopeGuard(context, cfg); who.role = role; who.onBlocked = this::hold; who.onRedirect = this::holdRedirect;
@@ -509,15 +512,20 @@ class Crawl {
             a.add("options", o); s.send("WebAuthn.addVirtualAuthenticator", a);
         });
         page.onDialog(d -> ok(state.dryRun ? d::accept : d::dismiss)); // confirm() 은 기본 취소, 요청이 보류되는 모의 실행 중에만 수락
-        Summary sum = new Summary(); sum.role = role.name;
-        if (!auth.ok()) { ok(context::close); sum.reason = auth.reason(); return sum; }
+        sum.role = role.name;
+        if (!auth.ok()) { ok(context::close); sum.reason = auth.reason(); return false; }
+        page.onResponse(r -> { if (or(() -> r.request().isNavigationRequest() && r.frame() == page.mainFrame(), false)) lastNav = r; });
         loginKeys = auth.anonymous() ? null : authKeys();
+        return true;
+    }
+    Summary run(Browser browser, List<String> seeds) {
+        if (!begin(browser)) return sum;
 
         for (String u : cfg.crawl.startUrls) queue.add(U.of(u, cfg.target).href());
         queue.add(page.url()); queue.add(cfg.target);
         seedQueue.addAll(seeds);
         deferConsume = !role.disposable && !cfg.crawl.consumeKeywords.isEmpty();
-        noScreen = blankScreen();
+        blankScreen(); sum.blank = blank;
         shellDoc = or(() -> squash(context.request().get(cfg.target).text()), null);
 
         while ((!queue.isEmpty() || !seedQueue.isEmpty() || refill()) && !outOfBudget()) {
@@ -570,16 +578,26 @@ class Crawl {
         Set<String> all = new HashSet<>(cur); all.addAll(hashBaseline);
         return cur.stream().filter(hashBaseline::contains).count() / (double) Math.max(1, all.size()) >= 0.9;
     }
+    /** 화면을 열고 응답 코드와, 막아서 따라가지 않은 이동을 기억한다 */
+    private Response load(String url, int timeout) {
+        lastNav = null;
+        Response r = openFresh(page, url, timeout), n = r != null ? r : lastNav; // 제외 범위가 있으면 한 번씩 검사하며 옮겨 가서 r 이 비어 있다
+        lastStatus = n == null ? 0 : n.status();
+        leftTo = n != null && n.headers().containsKey("x-apimapper-status") ? n.headers().get("location") : null;
+        stuck = n == null;
+        return r;
+    }
     private void goTo(String url) {
+        stuck = false; leftTo = null; lastStatus = 0;
         loadMiss = false; openHeader = null; state.action = "load"; state.page = pageKey(url);
         if (Guard.excluded(url, cfg)) { ok(() -> page.navigate("about:blank")); return; }
-        Response resp = openFresh(page, url, 15000);
-        lastStatus = resp == null ? 0 : resp.status();
+        Response resp = load(url, 15000);
         lastDoc = resp == null ? null : squash(bodyText(resp));
         settle(page, 5000);
         dismissGreeting();
         if (isHttp(page.url()) && !inScope(page.url(), cfg.scope)) { // 안 → 안 → 밖 으로 이어진 이동은 도착 주소를 보고 빠진다
             log("[crawl:" + role.name + "] 범위 밖으로 이동됨 → 중단: " + cut(page.url(), 80));
+            leftTo = page.url();
             ok(() -> page.navigate("about:blank"));
             return;
         }
@@ -595,7 +613,7 @@ class Crawl {
                 Object ss = or(() -> again.page().evaluate("() => ({ ...sessionStorage })"), Map.of()); // 탭마다 따로인 저장소는 옮겨 준다
                 ok(() -> again.page().close());
                 ok(() -> page.evaluate("(o) => { for (const [k, v] of Object.entries(o)) sessionStorage.setItem(k, v); }", ss));
-                openFresh(page, url, 30000); settle(page, 5000);
+                load(url, 30000); settle(page, 5000);
             }
         }
     }
@@ -633,17 +651,23 @@ class Crawl {
         if (state.writes.stream().skip(writes0).noneMatch(w -> w.status < 400) || !isHttp(page.url())) return;
         offerNew(page.url()); for (String l : links()) { noteSib(l); offerNew(l); }
     }
-    /** 일부러 없는 주소를 연 화면의 글자. 첫 화면을 대신 주거나 다른 곳으로 보내는 웹이면 null */
-    private Map<String, Integer> blankScreen() {
+    /** 일부러 없는 주소를 열어 그 모양을 기억한다 (3.1.5) */
+    private void blankScreen() {
         String none = "/apimapper-no-such-page";
         Map<String, Integer> home = words();
         goTo(U.of(U.of(cfg.target).pathname.replaceFirst("/\\z", "") + none, cfg.target).href());
+        blank.role = role.name;
+        if (stuck || !isHttp(page.url())) { log("[crawl:" + role.name + "] 없는 주소가 뜨지 않아 404 모양 없이 진행"); return; }
         U at = U.of(page.url()); Map<String, Integer> w = words();
-        if (!at.pathname.endsWith(none) || has(HASH_ROUTE, at.hash) || w.isEmpty() || alike(w, home)) return null;
+        blank.status = lastStatus; blank.arrivedUrl = page.url();
+        blank.text = cut(or(() -> (String) page.evaluate("() => document.body ? document.body.innerText : ''"), "").strip(), 1000);
+        blank.structureHash = Integer.toHexString(or(() -> (String) page.evaluate("() => [...document.querySelectorAll('body *')].slice(0, 3000).map((e) => { let d = 0; for (let p = e; p !== document.body; p = p.parentElement) d++; return d + e.tagName; }).join()"), "").hashCode());
+        if (!at.pathname.endsWith(none) || has(HASH_ROUTE, at.hash) || w.isEmpty() || alike(w, home)) return;
         goTo(cfg.target);
-        return alike(w, words()) ? null : w;
+        if (!alike(w, words())) blank.words = w;
     }
-    private Map<String, Integer> words() {
+    private Map<String, Integer> words() { return words(page); }
+    static Map<String, Integer> words(Page page) {
         String path = or(() -> U.decodeComponent(U.of(page.url()).pathname), "");
         String t = or(() -> (String) page.evaluate("() => document.body ? document.body.innerText : ''"), "");
         if (path.length() > 1) t = t.replace(path, " ");
@@ -651,7 +675,7 @@ class Crawl {
         for (String w : t.replaceAll("\\d+", "#").split("\\s+")) if (!w.isEmpty()) m.merge(w, 1, Integer::sum);
         return m;
     }
-    private static boolean alike(Map<String, Integer> a, Map<String, Integer> b) {
+    static boolean alike(Map<String, Integer> a, Map<String, Integer> b) {
         Set<String> all = new HashSet<>(a.keySet()); all.addAll(b.keySet()); int same = 0, sum = 0;
         for (String w : all) { int x = a.getOrDefault(w, 0), y = b.getOrDefault(w, 0); same += Math.min(x, y); sum += Math.max(x, y); }
         return sum > 0 && same >= sum * 0.96;
@@ -659,19 +683,103 @@ class Crawl {
     /** 없는 화면이면 찍지 않는다. 접근 거부 화면은 권한의 결과라 찍는다 */
     private void capture(String key) {
         if (!cfg.crawl.screenshots || screens.containsKey(key)) return;
-        if (lastStatus == 404 || loadMiss || says404() || noScreen != null && alike(words(), noScreen)) { if (notFound.add(key)) log("[crawl:" + role.name + "] 없는 화면이라 캡처하지 않음: " + key); return; }
+        if (missingScreen()) { if (notFound.add(key)) log("[crawl:" + role.name + "] 없는 화면이라 캡처하지 않음: " + key); return; }
         notFound.remove(key);
         shot(page, cfg, screens, role.name, key, key.replaceAll("[^A-Za-z0-9_{}-]+", "_").replaceAll("^_+|_+\\z", ""));
+        if (screens.containsKey(key)) sum.shotAt.put(key, java.time.LocalDateTime.now(java.time.ZoneId.of("Asia/Seoul")).format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss")));
     }
-    /** 서버에 묻지 않고 화면이 스스로 404 라고 크게 적은 경우. 본문 속 숫자와 헷갈리지 않게 글자가 404 뿐인 큰 글씨만 본다 */
-    private boolean says404() {
-        return Boolean.TRUE.equals(or(() -> page.evaluate("() => [...document.querySelectorAll('h1,h2,h3,p,div,span,strong')].some((e) => !e.children.length && e.textContent.trim() === '404' && e.offsetParent && parseFloat(getComputedStyle(e).fontSize) >= 32)"), null));
+    private boolean missingScreen() { return lastStatus == 404 || loadMiss || says("404") || blank.words != null && alike(words(), blank.words); }
+    /** 서버에 묻지 않고 화면이 스스로 404 나 403 이라고 크게 적은 경우. 본문 속 숫자와 헷갈리지 않게 글자가 그 숫자뿐인 큰 글씨만 본다 */
+    private boolean says(String code) {
+        return Boolean.TRUE.equals(or(() -> page.evaluate("() => [...document.querySelectorAll('h1,h2,h3,p,div,span,strong')].some((e) => !e.children.length && e.textContent.trim() === '" + code + "' && e.offsetParent && parseFloat(getComputedStyle(e).fontSize) >= 32)"), null));
     }
+    /** 거부 문구. 글 내용이나 작은 알림과 헷갈리지 않게 제목에 있거나 본문이 짧은 화면에서만 본다 */
+    private boolean saysDenied() {
+        if (says("403") || says("401")) return true;
+        String t = or(() -> (String) page.evaluate("() => { const m = document.querySelector('main, [role=main]') || document.body, b = (m ? m.innerText : '').trim(); return b.length <= 300 ? b : [...m.querySelectorAll('h1, h2, h3')].map((e) => e.innerText).join('\\n'); }"), "");
+        return has(cfg.DENIED, t);
+    }
+    private boolean emptyScreen() { return Boolean.TRUE.equals(or(() -> page.evaluate("() => !document.body || !document.body.innerText.trim() && ![...document.querySelectorAll('img, svg, canvas, video, iframe, input, embed, object')].some((e) => e.getClientRects().length)"), null)); }
+
+    // ---------- 화면 진입 판정 (3.7.4) ----------
+    /** 열면 안 되는 주소인 이유. 열어도 되면 null */
+    private String unsafe(String url) {
+        if (Guard.excluded(url, cfg)) return "진단 제외 범위라 열지 않음";
+        return deniedUrl(url) || Guard.why(cfg, Guard.who(context), "GET", url, null) != null ? "위험 동작 주소라 열지 않음" : null;
+    }
+    private boolean loginPage(String url) {
+        U u = U.of(url);
+        return low(u.pathname + u.hash).contains(low(Auth.marker(cfg))) || auth.loginUrl() != null && ScreenAccess.same(ScreenAccess.of(url), ScreenAccess.of(auth.loginUrl()));
+    }
+    /** 방금 연 화면의 결과. 도착한 주소, 응답 코드, 화면 글 순서로 본다 */
+    private ScreenAccess.Look look(String url) {
+        ScreenAccess.Look l = lookAt(url);
+        // 비로그인은 로그인 화면을 모른 채 열므로, 비밀번호 칸이 보이면 글을 남겨 로그인 화면과 비교한다
+        if (auth.anonymous() && leftTo == null && lastStatus < 400 && Auth.hasPassword(page)) l = l.withForm(words());
+        return auth.anonymous() ? ScreenAccess.asLogin(l, cfg) : l;
+    }
+    private ScreenAccess.Look lookAt(String url) {
+        String why = unsafe(url), at = page.url();
+        if (why != null) return new ScreenAccess.Look(url, ScreenAccess.Kind.BLOCKED, why, null);
+        if (leftTo != null) { String to = U.of(leftTo, url).href(); return new ScreenAccess.Look(url, ScreenAccess.Kind.MOVED, Guard.excluded(to, cfg) ? "진단 제외 범위로 넘어가 멈춤" : "대상 웹 밖으로 넘어가 멈춤", to); }
+        if (stuck || !isHttp(at)) return new ScreenAccess.Look(url, ScreenAccess.Kind.FAILED, "화면이 뜨지 않음 (시간 초과나 연결 실패)", null);
+        if (!auth.anonymous() && sessionLost()) return new ScreenAccess.Look(url, ScreenAccess.Kind.FAILED, "로그인 풀림", null);
+        boolean moved = !ScreenAccess.same(ScreenAccess.of(url), ScreenAccess.of(at));
+        String to = moved ? ScreenAccess.path(at) : null;
+        if (moved && loginPage(at)) return new ScreenAccess.Look(url, ScreenAccess.Kind.LOGIN, null, to);
+        // 없는 주소를 다른 화면으로 보내는 웹에서는, 같은 곳에 도착한 것이 없는 화면의 표시다. 로그인한 채 로그인 화면을 연 경우는 다르다
+        boolean sentAway = moved && !loginPage(url) && blank.arrivedUrl != null && !U.of(blank.arrivedUrl).pathname.endsWith("/apimapper-no-such-page") && ScreenAccess.of(at).equals(ScreenAccess.of(blank.arrivedUrl));
+        return new ScreenAccess.Look(url, sentAway ? ScreenAccess.Kind.MISSING : shown() != ScreenAccess.Kind.OPEN || !moved ? shown() : ScreenAccess.Kind.MOVED, why(moved), to);
+    }
+    /** 주소와 상관없이 지금 보이는 화면만 보고 정한다 */
+    private ScreenAccess.Kind shown() {
+        if (lastStatus == 401 || lastStatus == 403) return ScreenAccess.Kind.DENIED;
+        if (missingScreen()) return ScreenAccess.Kind.MISSING;
+        if (saysDenied()) return ScreenAccess.Kind.DENIED;
+        return lastStatus >= 500 || emptyScreen() ? ScreenAccess.Kind.FAILED : ScreenAccess.Kind.OPEN;
+    }
+    private String why(boolean moved) { return lastStatus >= 500 ? "서버 오류 (" + lastStatus + ")" : moved && !emptyScreen() ? "다른 화면으로 넘어감" : "내용 없음"; }
+    /** 결과를 적는다. 다른 화면으로 넘어갔으면 도착한 화면도 연 것이다 */
+    private ScreenAccess.Look note(String url) {
+        ScreenAccess.Look l = look(url);
+        ScreenAccess.add(sum, ScreenAccess.of(url), l);
+        if (l.to() != null && leftTo == null) { ScreenAccess.Kind k = shown(); ScreenAccess.add(sum, ScreenAccess.of(page.url()), new ScreenAccess.Look(page.url(), k, k == ScreenAccess.Kind.FAILED ? why(false) : null, null)); }
+        return l;
+    }
+    private void noteMissing(String url, String key) { notFound.add(key); ScreenAccess.add(sum, ScreenAccess.of(url), new ScreenAccess.Look(url, ScreenAccess.Kind.MISSING, null, null)); }
+
+    /** 크롤이 끝난 뒤, 이 역할로 아직 열지 않은 화면을 열어 판정하고 찍는다. 누르거나 입력하지 않는다. before 에 결과를 더한다 */
+    void openRest(Browser browser, Summary before, Map<String, List<String>> rest) {
+        sum = before; screens.putAll(before.screens); notFound.addAll(before.notFound); visited.addAll(before.pagesVisited);
+        if (before.blank != null) blank = before.blank;
+        String fail = begin(browser) ? null : "다시 로그인하지 못함"; int n = 0;
+        if (fail != null) sum.reason = null; // 크롤 때의 로그인은 성공했다
+        judging = true;
+        for (var e : rest.entrySet()) for (String url : e.getValue()) {
+            if (fail == null && System.currentTimeMillis() - t0 > REST_MINUTES * 60000L) fail = "시간이 모자라 열지 못함";
+            if (fail != null) { ScreenAccess.add(sum, e.getKey(), new ScreenAccess.Look(url, ScreenAccess.Kind.FAILED, fail, null)); break; }
+            String key = pageKey(url); visited.add(key);
+            if (unsafe(url) == null) { goTo(url); n++; }
+            ScreenAccess.Look l = note(url);
+            if (l.to() == null && (l.kind() == ScreenAccess.Kind.OPEN || l.kind() == ScreenAccess.Kind.DENIED || l.kind() == ScreenAccess.Kind.LOGIN || l.kind() == ScreenAccess.Kind.MISSING)) {
+                if (l.kind() == ScreenAccess.Kind.OPEN) screens.remove(key); // 막힌 주소에서 찍어 둔 것이 있으면 열린 화면으로 바꾼다
+                capture(key);
+            }
+            log("[crawl:" + role.name + "] 진입 판정: " + e.getKey() + " → " + l.kind());
+            if (l.kind() == ScreenAccess.Kind.OPEN || l.kind() == ScreenAccess.Kind.LOGIN || l.kind() == ScreenAccess.Kind.BLOCKED) break;
+        }
+        sum.screens = screens; sum.notFound = new ArrayList<>(notFound); sum.pagesVisited = new ArrayList<>(visited);
+        sink.forEach(x -> x.forced = true);
+        log("[crawl:" + role.name + "] 안 열어 본 화면 " + rest.size() + "개 판정, 주소 " + n + "개를 엶");
+        ok(context::close);
+    }
+    /** 역할마다 남은 화면을 여는 데 쓰는 시간 상한 */
+    static final int REST_MINUTES = 5;
     /** 처음 연 글이 지워져 있던 화면은 같은 모양의 다른 주소로 다시 찍어 본다 */
     private void missingShots() {
         for (String k : List.copyOf(notFound)) for (String u : siblings.getOrDefault(k, Set.of()).stream().limit(4).toList()) {
             if (!k.contains("{") || deniedUrl(u) || screens.containsKey(k)) break;
-            goTo(u); if (pageKey(page.url()).equals(k)) capture(k);
+            goTo(u); note(u); if (pageKey(page.url()).equals(k)) capture(k);
         }
     }
     private void noteSib(String l) { ok(() -> { Set<String> s = siblings.computeIfAbsent(pageKey(l), k -> new LinkedHashSet<>()); if (s.size() < 6) s.add(l); }); }
@@ -749,19 +857,20 @@ class Crawl {
     private void visit(String url, String key) {
         goTo(url);
         final String here = page.url();
-        if (!isHttp(here)) return;
+        if (!isHttp(here)) { note(url); return; }
         U hu = U.of(here);
         if (has(HASH_ROUTE, hu.hash)) { hashRouting = true; hashPrefix = hu.hash.startsWith("#!") ? "#!" : "#"; }
         String root = U.of(cfg.target).pathname;
         if (lastDoc != null && hu.pathname.equals(root) && shellDoc == null) shellDoc = lastDoc;
         if (hashRouting && shellDoc != null && shellDoc.equals(lastDoc) && !hu.pathname.equals(root) && !hu.pathname.equals(root.replaceFirst("/\\z", ""))) { // 없는 경로에 첫 화면을 대신 준 것
-            shellSkips++;
+            shellSkips++; noteMissing(url, key);
             String h = U.of(root + hashPrefix + hu.pathname, cfg.target).href(), hk = pageKey(h);
             if (!visited.contains(hk) && hashSeeds.add(hk)) seedQueue.add(h);
             log("[crawl:" + role.name + "] SPA 껍데기 경로 → 해시 주소로 다시 시도: " + hu.pathname);
             return;
         }
-        if (hashSeeds.contains(key) && baselineScreen(url)) { shellSkips++; log("[crawl:" + role.name + "] 없는 화면(기준선과 같음) 건너뜀: " + key); return; }
+        if (hashSeeds.contains(key) && baselineScreen(url)) { shellSkips++; noteMissing(url, key); log("[crawl:" + role.name + "] 없는 화면(기준선과 같음) 건너뜀: " + key); return; }
+        note(url);
         visited.add(pageKey(here));
         state.page = pageKey(here);
         log("[crawl:" + role.name + "] page " + visited.size() + ": " + state.page + " (actions=" + actions + ", api=" + count + (state.held > 0 ? ", 보류=" + state.held : "") + ")");
