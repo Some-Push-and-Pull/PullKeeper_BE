@@ -58,8 +58,8 @@
 | 로그인 `auth` | 회원 엔티티, `@CurrentUser`, 토큰 확인 필터, 회원가입, 로그인, 토큰 다시 받기, 로그아웃 API, 임시 회원 | AUTH-005~008, 로그인, 회원가입, 아이디와 비밀번호 찾기 화면 | 정세진(서버), 황지영(화면) |
 | 프로젝트 `project` | PROJ-001~004, 006, 007, 목록과 만들기 화면. 새 기능의 본보기로 넣었다 | 나머지 PROJ, 설정과 대시보드 화면 | 정세진(서버), 황지영(화면) |
 | 구조 파악 `crawl` | CRAWL-001~003, 대기열, 엔진 실행과 중단 | 구조 파악 화면 | 구본영(서버), 황지영(화면) |
-| 결과 저장 | 화면, API, 역할별 권한 저장 (`view/service/CrawlResultSaver`), 요청과 응답, 화면이 부른 API 저장 (`ExchangeSaver`) | 역할을 바꿔 다시 부른 응답(T93 뒤), 탐침의 요청과 응답(T47), 화면 진입 판정과 화면 이동(T12) | 이승혁 |
-| API 시각화 `view` | 엔티티 12개, 오류 코드, 상단 요약, 화면 목록과 상세, 캡처 조회, 화면 이름 저장 API (VIEW-001, 002, 004, 005, 006) | 나머지 VIEW API, 화면 지도, API 목록 | 이승혁(서버), 박한나(지도), 정현준(API 목록) |
+| 결과 저장 | 화면, API, 역할별 권한 저장 (`view/service/CrawlResultSaver`), 요청과 응답, 화면이 부른 API, 탐침의 요청과 응답 저장 (`ExchangeSaver`) | 역할을 바꿔 다시 부른 응답(T93 뒤), 화면 진입 판정과 화면 이동(T12) | 이승혁 |
+| API 시각화 `view` | 엔티티 12개, 오류 코드, 상단 요약, 화면 목록과 상세, 캡처 조회, 화면 이름 저장, API 목록 API (VIEW-001, 002, 004~007) | 나머지 VIEW API, 화면 지도, API 목록 | 이승혁, 정세진(서버), 박한나(지도), 정현준(API 목록) |
 | 수동 진단 `diagnosis` | 엔티티 2개, 빈 컨트롤러와 서비스 | DIAG-001~013 | 정세진(서버), 화면은 확인 필요 |
 | 자동 진단 `diagnosis` | 빈 컨트롤러와 서비스 | 기획과 테이블부터 | 미정 |
 | 증적 관리 `evidence` | 빈 컨트롤러와 서비스 | 기획과 테이블부터 | 미정 |
@@ -139,7 +139,7 @@ backend/app/src/main/java/com/pullkeeper/
   auth/        1장 로그인 (회원 엔티티, 회원가입, 로그인, 토큰 다시 받기, 로그아웃, 토큰 확인, 로그인한 회원 확인. 나머지 API는 담당이 만든다)
   project/     2장 프로젝트 (PROJ-001~004, 006, 007 완성. 새 기능의 본보기)
   crawl/       2.4장 구조 파악 실행 (CRAWL-001~003 완성. 화면은 없음. 결과 저장은 view에 있음)
-  view/        4장 화면과 API 보기 (엔티티와 오류 코드, 결과 저장, 상단 요약, 화면 조회와 이름 저장 VIEW-001, 002, 004, 005, 006)
+  view/        4장 화면과 API 보기 (엔티티와 오류 코드, 결과 저장, 상단 요약, 화면 조회와 이름 저장, API 목록 VIEW-001, 002, 004~007)
   diagnosis/   5장 수동 진단, 자동 진단 (틀, 수동 진단 엔티티)
   evidence/    6장 증적 관리 (틀)
   report/      7장 보고서 생성 (틀)
@@ -214,7 +214,7 @@ java -cp crawler/target/crawler.jar com.microsoft.playwright.CLI install chromiu
 - **시간과 크기:** 응답을 받은 요청에는 `timeMs`(밀리초), `resSizeBytes`(자르기 전 바이트), `resTruncated`가 있다. `03-exchanges.json`, `04-probe-exchanges.json`, `inventory.json`의 `samples`, 다시 부른 `04-replay.json`의 역할별 칸에 적는다. 막은 요청은 응답이 없어 적지 않는다.
 - **다시 부른 요청과 응답:** `04-replay.json`의 `results[].roles`에 `url`, `reqHeaders`, `postData`, `resHeaders`, `resBody`를 적는다. 토큰과 쿠키는 자르지 않는다. 앞 18자로 자르는 것은 `inventory.json`의 헤더뿐이다. `bodySample`은 뺐다.
 - **로그인 요청:** `action`이 `login`이고 `page`는 로그인 화면이다.
-- **주소를 짐작해 찾은 API:** `inventory.json`에 `probed: true`로 들어간다. 요청과 응답은 `04-probe-exchanges.json`에 있지만 화면이 부른 것이 아니라 `pages`는 비어 있다. 있는 것으로 확인되면 역할별 404와 500번대 응답도 남긴다. 403만 온 것도 있는 API로 보고 남긴다. 401이나 500번대만 오면 있는지 알 수 없어 `04-replay.json`의 `probes`에 `exists: false`, `inconclusive: true`로 적는다. 그 전에 다른 번호를 넣은 주소도 불러 본다.
+- **주소를 짐작해 찾은 API:** `inventory.json`에 `probed: true`로 들어간다. 요청과 응답은 `04-probe-exchanges.json`에 있지만 화면이 부른 것이 아니라 `pages`는 비어 있다. 있는 것으로 확인되면 역할별 404와 500번대 응답도 남긴다. 403만 온 것도 있는 API로 보고 남긴다. 401이나 500번대만 오면 있는지 알 수 없어 `04-replay.json`의 `probes`에 `exists: false`, `inconclusive: true`로 적는다. 그 전에 다른 번호를 넣은 주소도 불러 본다. 서버는 `04-probe-exchanges.json`에 JSON 응답이 있어 확인된 API만 저장한다 (`view/service/ProbeCalls`). 401이나 500번대만 받은 것은 저장하지 않는다.
 - **기록 상태:** `inventory.json`의 API마다 `recordState`를 적는다. 응답까지 있으면 `FULL`, 막아서 요청만 있으면 `REQUEST_ONLY`다. 자바스크립트 파일이나 katana에서 주소만 찾은 것은 `04-replay.json`의 `probes`에 `ADDRESS_ONLY`로 적고, 막아서 부르지 않았으면 `blockReason`도 적는다. 404인 주소와 사전으로 만들었는데 막힌 주소에는 적지 않는다. 열려다 막은 화면(`/account/withdraw` 등)은 `03-exchanges.json`에만 남고 API로 세지 않는다.
 - **범위 밖:** 호스트 이름이 같으면 포트가 달라도 안이다. 같은 도메인의 다른 주소는 API만 보낸다. 나머지는 막고 `blockedHosts`와 결과 폴더의 `blocked-requests.json`에 남긴다. 글꼴, 스타일, 스크립트, 그림 파일은 막지 않는다.
 - **기술 스택:** `01-fingerprint.json`의 `techStack`에 이름과 근거, `versionLeaks`에 버전이 보이는 헤더, `errorPage`에 오류 페이지 응답을 적는다. 오류 페이지는 `/api/pullkeeper-not-found`를 1번 불러서 본다. 규칙은 `TechStack.java`에 있다. DB의 `tech_stack_json`에는 아직 저장하지 않는다.

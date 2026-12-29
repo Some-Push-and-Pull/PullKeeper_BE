@@ -21,7 +21,8 @@ class EngineResultReader {
 				List.of(read(dir, "inventory.json", EngineResult.Api[].class)),
 				List.of(read(dir, "03-crawls.json", EngineResult.Crawl[].class)),
 				read(dir, "04-replay.json", EngineResult.Replay.class),
-				readCalls(dir));
+				readCalls(dir),
+				List.of(read(dir, "04-probe-exchanges.json", EngineResult.Call[].class)));
 	}
 
 	/** 삭제 단계의 요청은 전체 실행 모드에서만 따로 생기는 파일에 있음 */
