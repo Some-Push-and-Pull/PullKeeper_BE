@@ -3,6 +3,7 @@ package com.pullkeeper.crawl.service;
 import com.pullkeeper.crawl.entity.CrawlRun;
 import com.pullkeeper.crawl.entity.CrawlRunStatus;
 import com.pullkeeper.crawl.repository.CrawlRunRepository;
+import com.pullkeeper.view.service.ResultSaveException;
 import jakarta.annotation.PostConstruct;
 import java.nio.file.Path;
 import lombok.RequiredArgsConstructor;
@@ -41,7 +42,7 @@ public class CrawlWorker {
 		Long runId = run.getId();
 		try {
 			engine.run(run, progress -> recorder.updateProgress(runId, progress));
-			recorder.finish(runId);
+			finish(runId);
 		} catch (CrawlFailedException e) {
 			recorder.fail(runId, e.getMessage());
 		} catch (InterruptedException e) {
@@ -50,6 +51,19 @@ public class CrawlWorker {
 		} catch (Exception e) {
 			log.error("구조 파악 실행 실패 runId={}", runId, e);
 			recorder.fail(runId, "구조 파악을 끝내지 못했습니다. 서버 로그를 확인하세요.");
+		}
+	}
+
+	/** 엔진은 끝났는데 저장하다 실패하면 엔진의 실패와 구분되는 이유를 남긴다 (2.4.3) */
+	private void finish(Long runId) {
+		try {
+			recorder.finish(runId);
+		} catch (ResultSaveException e) {
+			log.error("엔진 결과 저장 실패 runId={}", runId, e);
+			throw new CrawlFailedException("엔진 결과를 저장하지 못했습니다. " + e.getMessage());
+		} catch (RuntimeException e) {
+			log.error("엔진 결과 저장 실패 runId={}", runId, e);
+			throw new CrawlFailedException("엔진 결과를 DB에 저장하지 못했습니다. 서버 로그를 확인하세요.");
 		}
 	}
 }

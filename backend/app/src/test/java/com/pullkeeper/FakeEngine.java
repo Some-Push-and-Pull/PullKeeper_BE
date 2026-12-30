@@ -30,6 +30,7 @@ public class FakeEngine {
 			System.exit(1);
 		}
 		Files.writeString(dir.resolve("inventory.json"), "[]");
+		Files.writeString(dir.resolve("screen-access.json"), "[]");
 		Files.writeString(dir.resolve("03-exchanges.json"), "[]");
 		Files.writeString(dir.resolve("04-replay.json"), "{\"results\":[],\"probes\":[]}");
 		Files.writeString(dir.resolve("04-probe-exchanges.json"), "[]");
