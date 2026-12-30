@@ -293,6 +293,8 @@ public class SelfTest {
         for (var x : saved) { boolean got = x.path("status").asInt() > 0; if (got) sent++; for (String k : List.of("timeMs", "resSizeBytes", "resTruncated")) eq(x.path("url").asText() + " " + k + " " + x.has(k), x.path("url").asText() + " " + k + " " + got); if (got) eq(x.path("timeMs").asInt() < 60000, true); }
         eq(sent > 3, true); eq(held.timeMs, null); var home = Main.exchanges.stream().filter(x -> x.url.endsWith("/api/home")).findFirst().get(); eq(home.resSizeBytes, 90000); eq(home.resTruncated, true); eq(home.resBody.length() < 20020, true);
         eq(Main.exchanges.stream().filter(x -> x.url.endsWith("/api/captcha")).allMatch(x -> x.resSizeBytes == 2 && !x.resTruncated), true);
+        // 모든 요청에 화면과 동작이 있다 (3.5.2)
+        eq(Main.exchanges.stream().filter(x -> x.page == null || !x.page.startsWith("/") || x.action == null).map(x -> x.url).toList(), List.of());
         // 로그인 요청은 로그인 화면의 login 으로 적는다. 다른 요청은 login 이 아니다
         eq(Main.exchanges.stream().filter(x -> "login".equals(x.action)).map(x -> x.role + " " + x.method + " " + x.page).collect(java.util.stream.Collectors.toCollection(TreeSet::new)), new TreeSet<>(List.of("admin POST " + login, "staff POST " + login)));
         eq(Main.exchanges.stream().filter(x -> x.method.equals("POST") && x.url.endsWith(login)).allMatch(x -> "login".equals(x.action)), true);
@@ -352,6 +354,34 @@ public class SelfTest {
         var w = got.stream().filter(e -> e.to.equals("/write")).findFirst().get(); eq(w.fromUrl + " " + w.toUrl, c.target + "docs " + c.target + "write");
         Guard.active = null; s.stop(0);
         System.out.println("ok 화면 이동 관계");
+    }
+
+    /** 요청마다 부른 화면과 동작 (3.5.2). 주소만 바꾸는 웹에서 본다 */
+    static void origin() throws Exception {
+        String app = "<div id=r></div><script>const g=(u,o)=>fetch(u,o).catch(()=>0);function show(){const p=location.pathname;g('/api/v'+(p==='/'?'/home':p));r.innerHTML='<h1>'+p+'</h1>'+(p==='/docs'"
+                + "?'<button onclick=\"history.pushState({},\\'\\',\\'/write\\');show()\">글쓰기</button><button onclick=\"history.replaceState({},\\'\\',\\'?sort=a\\');g(\\'/api/v/sorted\\')\">정렬</button><button onclick=\"d.showModal();g(\\'/api/v/preview\\')\">미리 보기</button><dialog id=d role=dialog><p>내용</p><button onclick=d.close()>닫기</button></dialog>'"
+                + ":p==='/write'?'<form onsubmit=\"event.preventDefault();g(\\'/api/v/save\\',{method:\\'POST\\',body:\\'a\\'}).then(()=>{history.pushState({},\\'\\',\\'/done\\');show()})\"><input name=title><button type=submit>저장</button></form>':'<a href=/docs>글</a> <a href=/write>쓰기</a>')}show()</script>";
+        var s = srv(x -> {
+            String p = x.getRequestURI().getPath(), to = null; boolean in = String.valueOf(x.getRequestHeaders().getFirst("cookie")).contains("token="); String b = app;
+            x.getResponseHeaders().add("content-type", p.startsWith("/api") ? "application/json" : "text/html; charset=utf-8");
+            if (p.startsWith("/api")) b = "{\"a\":1}";
+            else if (p.equals("/login")) {
+                if (x.getRequestMethod().equals("POST")) { x.getResponseHeaders().add("set-cookie", "token=1; Path=/"); to = "/"; }
+                else b = "<form method=post action=/login><input name=user><input type=password name=pw><button type=submit>로그인</button></form><script>fetch('/api/v/captcha')</script>";
+            } else if (!in) to = "/login";
+            if (to != null) { x.getResponseHeaders().add("location", to); send(x, 302, ""); } else send(x, 200, b);
+        });
+        Cfg c = new Cfg(); c.target = "http://127.0.0.1:" + s.getAddress().getPort() + "/"; c.scope = List.of("127.0.0.1"); c.crawl.dummyEmail = "a@b.c"; c.crawl.dummyEmails = List.of("a@b.c"); c.crawl.screenshots = false; c.crawl.dryRunDanger = false; c.crawl.revisitAfterWrite = 0;
+        c.out = java.nio.file.Files.createTempDirectory("origin"); c.DENIED = c.EXIT = Util.rx("(?!)"); c.SUBMIT = Util.rx("저장"); c.CANCEL = Util.rx("닫기"); c.exemptRx = Util.rx("login"); c.login.url = "/login"; Guard.active = c;
+        var r = new Cfg.Role(); r.name = "staff"; r.username = "staff"; r.password = "pw-staff-123"; c.roles.add(r); List<Model.Exchange> sink = Collections.synchronizedList(new ArrayList<>());
+        try (var b = new Util.Session(c)) { new Crawl(c, r, sink).run(b.browser, List.of()); }
+        java.util.function.Function<String, Set<String>> on = api -> { Set<String> o = new TreeSet<>(); sink.stream().filter(x -> U.of(x.url).pathname.equals(api)).forEach(x -> o.add(ScreenAccess.template(x.page) + " " + x.action.split(":")[0])); return o; };
+        eq(on.apply("/api/v/captcha"), Set.of("/login load")); eq(on.apply("/login"), Set.of("/login login")); eq(on.apply("/api/v/home"), Set.of("/ load"));
+        eq(on.apply("/api/v/preview"), Set.of("/docs click")); eq(on.apply("/api/v/sorted"), Set.of("/docs click"));
+        eq(on.apply("/api/v/write"), Set.of("/write load")); eq(on.apply("/api/v/save"), Set.of("/write submit")); eq(on.apply("/api/v/done"), Set.of("/done load")); // 눌러서 넘어간 화면이 부른 요청은 그 화면의 진입
+        eq(sink.stream().filter(x -> x.page == null || x.action == null).toList(), List.of());
+        Guard.active = null; s.stop(0);
+        System.out.println("ok 요청마다 부른 화면과 동작");
     }
 
     static int rgb(java.awt.image.BufferedImage i, int x, int y) { return i.getRGB(x, y) & 0xffffff; }
@@ -455,7 +485,7 @@ public class SelfTest {
         c.target = "http://127.0.0.1:" + act.getAddress().getPort() + "/"; Guard.active = c; c.probe.suffixWords = List.of("/env", "/heapdump", "/mappings"); List<Model.Candidate> two = new ArrayList<>();
         for (String u : List.of("/actuator", "/api/box")) { var k = new Model.Candidate(); k.template = u; k.source = "api-doc"; two.add(k); }
         var done = new Replay(c, c.roles, Map.of("admin", auth)).run(List.of(), two); eq(done.probes.stream().filter(q -> q.exists).map(q -> q.template).sorted().toList(), List.of("/actuator", "/api/box"));
-        eq(hit.stream().filter(ApiDocs::forbidden).filter(u -> !u.matches("/actuator/zz\\w{8}")).toList(), List.of()); /* zz 는 없는 주소의 답을 보려고 만든 이름 */ eq(hit.contains("/actuator/mappings"), true); eq(hit.contains("/api/box/env"), true);
+        eq(hit.stream().filter(ApiDocs::forbidden).filter(u -> !u.matches("/actuator/zz\\w+")).toList(), List.of()); /* zz 는 없는 주소의 답을 보려고 만든 이름 */ eq(hit.contains("/actuator/mappings"), true); eq(hit.contains("/api/box/env"), true);
         Guard.active = null; act.stop(0); c.probe.suffixWords = List.of();
         System.out.println("ok 막은 /actuator 주소는 짐작해서도 부르지 않음");
 
@@ -639,7 +669,7 @@ public class SelfTest {
         mask();
         stack(); site();
         docs(); access(); shots();
-        replay(); safe(true); safe(false); forms(true); forms(false); har(); screens("/login"); screens("/signin"); edges();
+        replay(); safe(true); safe(false); forms(true); forms(false); har(); screens("/login"); screens("/signin"); edges(); origin();
 
         OwnersTest.run();
 
