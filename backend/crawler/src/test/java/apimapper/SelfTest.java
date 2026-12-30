@@ -7,7 +7,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/** 자체 점검: 보내도 되는 요청인지, 비밀번호 가리기, 바뀐 버튼 찾기, 범위 밖 리다이렉트 차단, 늦은 응답의 동작 기록, 공개 API 문서 찾기, 역할별 화면 진입 판정, 화면 사진. 실행: java -cp ... apimapper.SelfTest */
+/** 자체 점검: 보내도 되는 요청인지, 비밀번호 가리기, 바뀐 버튼 찾기, 범위 밖 리다이렉트 차단, 늦은 응답의 동작 기록, 공개 API 문서 찾기, 역할별 화면 진입 판정, 화면 사진, 폼 제출. 실행: java -cp ... apimapper.SelfTest */
 public class SelfTest {
     static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError(a + " != " + b); }
     static String sim(List<String> items, String t, boolean last) {
@@ -368,6 +368,57 @@ public class SelfTest {
         System.out.println("ok 401 이나 500 이 먼저 와도 다른 주소로 확인");
     }
 
+    /** 폼 제출: 직접 만든 드롭다운, 오류가 가리킨 칸만 고치기, 세 번까지, 이유 기록, 안전 모드 */
+    static void forms(boolean readOnly) throws Exception {
+        List<String> calls = Collections.synchronizedList(new ArrayList<>());
+        String js = "<script>const val = (f) => Object.fromEntries([...f.querySelectorAll('input')].map((e) => [e.name, e.value])); async function go(e, u, b) { e.preventDefault(); const f = e.target, r = await fetch(u, { method: 'POST', body: JSON.stringify({ ...val(f), ...b }) }), j = await r.json().catch(() => ({})); f.querySelector('.error-text').textContent = r.ok ? '' : j.message || ''; }</script>";
+        Map<String, String> pages = new HashMap<>();
+        // 역할 표시가 없는 드롭다운 하나, 버튼 목록 하나. 고르지 않으면 400
+        pages.put("/drop", js + "<form onsubmit=\"go(event, '/api/drop', { kind: k.textContent, city: c.textContent })\"><input name=title><div class=select-box><div id=k style='cursor:pointer' onclick=\"l.hidden = false\">선택하세요</div><ul id=l hidden><li onclick=\"k.textContent = '회의'; l.hidden = true\">회의</li><li onclick=\"k.textContent = '휴가'; l.hidden = true\">휴가</li></ul></div>"
+                + "<button type=button id=c aria-haspopup=listbox onclick=\"m.hidden = false\">도시</button><div id=m role=listbox hidden><div role=option onclick=\"c.textContent = '서울'; m.hidden = true\">서울</div></div><p class=error-text></p><button type=submit>등록</button></form>");
+        pages.put("/fix", js + "<form onsubmit=\"go(event, '/api/fix')\"><label>제목 <input name=title></label><label>연락처 <input name=contact></label><p class=error-text></p><button type=submit>저장</button></form>");
+        pages.put("/dup", js + "<form onsubmit=\"go(event, '/api/dup')\"><label>별명 <input name=nick></label><p class=error-text></p><button type=submit>저장</button></form>");
+        pages.put("/bad", js + "<form onsubmit=\"go(event, '/api/bad')\"><input name=title><p class=error-text></p><button type=submit>저장</button></form>");
+        pages.put("/off", "<form onsubmit='return false'><input name=title><button type=submit disabled>저장</button></form>");
+        pages.put("/none", "<form onsubmit='return false'><input name=title><button type=submit>저장</button></form>");
+        pages.put("/native", js + "<form onsubmit=\"go(event, '/api/native')\"><input name=title><input name=code pattern='[0-9]{6}' required><p class=error-text></p><button type=submit>저장</button></form>");
+        pages.put("/find", "<form action=/found><input name=q><button type=submit>검색</button></form>"); pages.put("/found", "<h1>결과</h1>");
+        pages.put("/pw", js + "<form onsubmit=\"go(event, '/api/pw')\"><input name=nick><input type=password name=secret><p class=error-text></p><button type=submit>저장</button></form>");
+        var s = srv(x -> {
+            String p = x.getRequestURI().getPath(), b = new String(x.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8); if (!x.getRequestMethod().equals("GET")) calls.add(p + " " + b);
+            x.getResponseHeaders().add("content-type", (p.startsWith("/api") ? "application/json" : "text/html") + "; charset=utf-8");
+            if (!p.startsWith("/api")) { send(x, pages.containsKey(p) ? 200 : 404, pages.getOrDefault(p, "x")); return; }
+            boolean fine = switch (p) { case "/api/drop" -> (b.contains("회의") || b.contains("휴가")) && b.contains("서울"); case "/api/fix" -> b.contains("010-1234-5678"); case "/api/native" -> true; default -> false; };
+            send(x, fine ? 201 : p.equals("/api/dup") ? 409 : p.equals("/api/bad") ? 500 : 400, fine ? "{}" : "{\"message\":\"" + Map.of("/api/fix", "연락처 형식이 아닙니다 (전화번호)", "/api/dup", "이미 있는 별명입니다", "/api/bad", "서버 오류").getOrDefault(p, "값을 확인하세요") + "\"}");
+        });
+        Cfg c = new Cfg(); c.target = "http://127.0.0.1:" + s.getAddress().getPort() + "/"; c.scope = List.of("127.0.0.1"); c.crawl.readOnly = readOnly; c.crawl.allowPasswordForms = true; c.crawl.dummyEmail = "apimapper@example.com"; c.crawl.dummyEmails = List.of("apimapper@example.com"); c.apiPrefix = "/api"; c.exemptRx = Util.rx("login|refresh"); Guard.active = c; Crawl.FORMS.clear();
+        var r = new Cfg.Role(); r.name = "staff"; r.username = "u1"; r.level = 1; c.roles.add(r); Map<String, Model.FormLog> got = new HashMap<>();
+        try (var b = new Util.Session(c)) {
+            Crawl k = new Crawl(c, r, new ArrayList<>()); k.context = b.browser.newContext(Util.ctxOpts()); var w = Util.scopeGuard(k.context, c); w.role = r; w.onBlocked = k::hold; w.onRedirect = k::holdRedirect;
+            k.stamp(); k.context.onRequestFinished(q -> { var z = q.response(); if (z != null && Crawl.apiLike(q, z, "/api")) { k.state.reqCount++; k.sink.add(k.exchange(q, z, Crawl.bodyText(z))); } });
+            k.page = k.context.newPage(); k.state.pwCurrent = "Test-pw-12345";
+            for (String u : List.of("/drop", "/fix", "/dup", "/bad", "/off", "/none", "/native", "/find", "/pw")) {
+                Util.open(k.page, c.target + u.substring(1)); k.state.page = u; Util.settle(k.page); k.fillAndSubmit(k.forms().first()); eq(Crawl.FORMS.size(), got.size() + 1); got.put(u, Crawl.FORMS.get(got.size()));
+            }
+        }
+        Map<String, String> end = new TreeMap<>(); got.forEach((u, f) -> end.put(u, f.result + " " + f.reason + " " + f.attempts.size()));
+        for (var f : got.values()) eq(f.reason != null, f.result.matches("FAILED|NOT_SENT")); // 실패한 폼마다 이유
+        if (readOnly) {
+            eq(end, new TreeMap<>(Map.of("/drop", "HELD null 1", "/fix", "HELD null 1", "/dup", "HELD null 1", "/bad", "HELD null 1", "/off", "NOT_SENT DISABLED 1", "/none", "NOT_SENT NO_REQUEST 1", "/native", "NOT_SENT NO_REQUEST 1", "/find", "SENT null 1", "/pw", "HELD null 1"))); eq(calls, List.of());
+        } else {
+            eq(end, new TreeMap<>(Map.of("/drop", "SENT null 1", "/fix", "SENT null 2", "/dup", "FAILED DUPLICATED 3", "/bad", "FAILED SERVER_ERROR 1", "/off", "NOT_SENT DISABLED 3", "/none", "NOT_SENT NO_REQUEST 3", "/native", "SENT null 2", "/find", "SENT null 1", "/pw", "FAILED VALIDATION 1")));
+            var fix = got.get("/fix").attempts; eq(fix.get(0).message, "연락처 형식이 아닙니다 (전화번호)"); eq(fix.get(0).status, 400); eq(fix.get(1).status, 201); eq(fix.get(1).message, ""); // 가리킨 칸만 바뀐다
+            eq(fix.get(0).values.get("title"), fix.get(1).values.get("title")); eq(fix.get(1).values.get("contact"), "010-1234-5678");
+            eq(got.get("/dup").attempts.stream().map(a -> a.values.get("nick")).distinct().count(), 3L); eq(got.get("/fix").form, "저장"); eq(calls.size(), 1 + 2 + 3 + 1 + 1 + 1);
+        }
+        Crawl z = new Crawl(c, r, new ArrayList<>()); // 메시지에 맞춘 값
+        eq(z.fixed("text", "input", "contact", "이메일 형식이 아닙니다", "x", null, null, 0), "apimapper@example.com"); eq(z.fixed("text", "input", "age", "18 이상이어야 합니다", "1", null, null, 0), "18");
+        eq(z.fixed("text", "input", "title", "20자 이상 입력하세요", "x", null, null, 0).length() >= 20, true); eq(z.fixed("text", "input", "code", "숫자만 입력하세요", "x", "\\d{4}", null, 0), "1234"); eq(z.fixed("text", "input", "phone", "하이픈 없이 입력하세요", "010-1234-5678", null, null, 0), "01012345678");
+        eq(got.get("/pw").attempts.get(0).values.get("secret"), Mask.tag(13));
+        Guard.active = null; Crawl.FORMS.clear(); s.stop(0);
+        System.out.println("ok 폼 제출과 이유 기록 (" + (readOnly ? "안전 모드" : "전체 실행 모드") + ")");
+    }
+
     /** 여러 방법으로 요청을 보내 보고 서버에 닿은 것과 막은 기록을 본다 (T40) */
     static void safe(boolean readOnly) throws Exception {
         List<String> calls = Collections.synchronizedList(new ArrayList<>());
@@ -444,7 +495,7 @@ public class SelfTest {
         mask();
         stack();
         docs(); access(); shots();
-        replay(); safe(true); safe(false); screens("/login"); screens("/signin");
+        replay(); safe(true); safe(false); forms(true); forms(false); screens("/login"); screens("/signin");
 
         AtomicInteger hits = new AtomicInteger();
         var out = srv(x -> { hits.incrementAndGet(); send(x, 200, "outside"); });
