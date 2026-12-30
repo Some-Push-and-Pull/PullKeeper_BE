@@ -28,7 +28,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class EndpointDetailService {
 
 	/** 요청 종류는 enum에 적힌 순서(화면, 탐침, 다시 부르기). 같은 종류면 200, 300번대, 먼저 기록한 것 순서 */
-	private static final Comparator<Exchange> ORDER = Comparator.comparing(Exchange::getKind)
+	static final Comparator<Exchange> ORDER = Comparator.comparing(Exchange::getKind)
 			.thenComparing(exchange -> !isSuccess(exchange))
 			.thenComparing(Exchange::getRecordedAt).thenComparing(Exchange::getId);
 

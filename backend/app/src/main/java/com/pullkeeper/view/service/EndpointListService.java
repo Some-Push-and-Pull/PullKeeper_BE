@@ -33,7 +33,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class EndpointListService {
 
 	/** DB는 ~와 /를 글자보다 앞에 두어 순서가 달라지므로 자바에서 정렬 */
-	private static final Comparator<Endpoint> ORDER =
+	static final Comparator<Endpoint> ORDER =
 			Comparator.comparing(Endpoint::getSortKey).thenComparing(Endpoint::getId);
 
 	/** 화면에 보여 주는 출처 순서 (4.4.6). VIEW-001과 같은 순서 */
