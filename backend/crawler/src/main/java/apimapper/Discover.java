@@ -9,9 +9,7 @@ import static apimapper.Util.*;
 
 /** 1, 2단계: 사이트 유형 판별과 공개 경로 확인, JS 번들 속 경로 문자열과 katana 로 후보 수집 */
 final class Discover {
-    static final List<String> WELL_KNOWN = List.of("/robots.txt", "/sitemap.xml", "/openapi.json", "/swagger.json", "/swagger-ui.html", "/swagger-ui/index.html", "/api-docs",
-            "/v3/api-docs", "/v2/api-docs", "/api/v3/api-docs", "/api/swagger-ui/index.html", "/api/openapi.json", "/graphql", "/api/graphql",
-            "/actuator", "/api/actuator", "/actuator/mappings", "/api/actuator/mappings", "/.well-known/security.txt");
+    static final List<String> WELL_KNOWN = List.of("/robots.txt", "/sitemap.xml", "/.well-known/security.txt");
 
     static Fp fingerprint(Cfg cfg) {
         Fp f = new Fp(); long t0 = System.currentTimeMillis();
@@ -36,6 +34,7 @@ final class Discover {
             if (r.status() == 0 || r.status() == 404 || r.ct().contains("text/html") && r.body().equals(html)) continue;
             f.wellKnown.add(seen(p, r));
         }
+        if (cfg.discover.probeWellKnown) ApiDocs.find(cfg, f, root, err);
         f.target = cfg.target; f.status = root.status(); f.server = root.h("server"); f.poweredBy = root.h("x-powered-by");
         for (String k : List.of("content-security-policy", "x-frame-options", "strict-transport-security", "x-content-type-options")) if (root.h(k) != null) f.securityHeaders.put(k, root.h(k));
         f.type = spa ? "SPA (client-rendered)" : "server-rendered / hybrid";
@@ -44,7 +43,7 @@ final class Discover {
         log("[fingerprint] " + f.techStack.stream().map(t -> t.kind + "=" + t.name).collect(Collectors.joining(", ")) + ", 버전 노출 " + f.versionLeaks.size() + "건");
         return f;
     }
-    private static WellKnown seen(String path, Res r) {
+    static WellKnown seen(String path, Res r) {
         WellKnown w = new WellKnown(); w.path = path; w.status = r.status(); w.contentType = r.ct(); w.size = r.body().length(); w.sample = cut(r.body(), 300);
         return w;
     }
@@ -82,6 +81,7 @@ final class Discover {
         }
         Discovered d = new Discovered();
         d.bundles.addAll(seen); d.baseURLs.addAll(base);
+        for (String p : fp.docPaths) { PathCand c = new PathCand(); c.path = p; c.kind = "api-doc"; d.candidates.add(c); }
         paths.forEach((p, b) -> { PathCand c = new PathCand(); c.path = p; c.kind = p.matches(".*/:[A-Za-z].*") ? "route" : "unknown"; c.from = b.stream().limit(3).toList(); d.candidates.add(c); });
         log("[discover] bundles=" + seen.size() + ", path strings=" + d.candidates.size() + ", baseURL=" + (base.isEmpty() ? "-" : String.join(",", base)));
         return d;

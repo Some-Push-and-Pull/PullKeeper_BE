@@ -7,7 +7,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/** 자체 점검: 보내도 되는 요청인지, 비밀번호 가리기, 바뀐 버튼 찾기, 범위 밖 리다이렉트 차단, 늦은 응답의 동작 기록, 역할별 화면 진입 판정. 실행: java -cp ... apimapper.SelfTest */
+/** 자체 점검: 보내도 되는 요청인지, 비밀번호 가리기, 바뀐 버튼 찾기, 범위 밖 리다이렉트 차단, 늦은 응답의 동작 기록, 역할별 화면 진입 판정, 공개 API 문서 찾기. 실행: java -cp ... apimapper.SelfTest */
 public class SelfTest {
     static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError(a + " != " + b); }
     static String sim(List<String> items, String t, boolean last) {
@@ -100,6 +100,49 @@ public class SelfTest {
         System.out.println("ok 기술 스택 식별과 추가 요청 횟수");
     }
 
+    static void docs() throws Exception {
+        java.util.function.BiFunction<Integer, String, Util.Res> json = (s, b) -> res(s, b, "content-type", "application/json");
+        String doc = "{\"openapi\":\"3.0.1\",\"servers\":[{\"url\":\"/api\"}],\"paths\":{\"/docs/{docId}\":{\"get\":{},\"delete\":{},\"parameters\":[]},\"/hidden\":{\"get\":{}}}}";
+        eq(ApiDocs.judge("/v3/api-docs", json.apply(200, doc), 401), ApiDocs.FOUND);
+        // 없는 주소에 첫 화면이나 401 을 주는 웹에서 문서가 있다고 하지 않는다
+        eq(ApiDocs.judge("/docs", res(200, "<div id=root></div>", "content-type", "text/html"), 404), ApiDocs.NONE); eq(ApiDocs.judge("/docs", res(200, doc, "content-type", "text/html"), 404), ApiDocs.NONE);
+        eq(ApiDocs.judge("/api/docs", json.apply(200, "{\"data\":[]}"), 404), ApiDocs.UNKNOWN); eq(ApiDocs.judge("/api/docs", json.apply(200, "{\"paths\":3}"), 404), ApiDocs.UNKNOWN);
+        eq(ApiDocs.judge("/api/docs", json.apply(401, "{}"), 401), ApiDocs.UNKNOWN); eq(ApiDocs.judge("/api/docs", json.apply(401, "{}"), 404), ApiDocs.RESTRICTED); eq(ApiDocs.judge("/api/docs", json.apply(403, "{}"), 0), ApiDocs.UNKNOWN);
+        eq(ApiDocs.judge("/docs", json.apply(404, doc), 404), ApiDocs.NONE); eq(ApiDocs.judge("/docs", NONE, 404), ApiDocs.UNKNOWN); eq(ApiDocs.judge("/docs", res(500, "x"), 500), ApiDocs.UNKNOWN);
+        eq(ApiDocs.judge("/graphql", json.apply(400, "{\"errors\":[{\"message\":\"Must provide query\"}]}"), 404), ApiDocs.GRAPHQL); eq(ApiDocs.judge("/api", json.apply(400, "{\"errors\":[{\"message\":\"x\"}]}"), 404), ApiDocs.UNKNOWN);
+
+        Cfg c = new Cfg(); c.scope = List.of("h"); Set<String> ps = new LinkedHashSet<>();
+        eq(ApiDocs.read(c, "http://h/v3/api-docs", Util.parse(doc), ps), 3); eq(ps, Set.of("/api/docs/{docId}", "/api/hidden")); ps.clear();
+        eq(ApiDocs.read(c, "http://h/v2/api-docs", Util.parse("{\"swagger\":\"2.0\",\"basePath\":\"/v1/\",\"paths\":{\"/a\":{\"post\":{}}}}"), ps), 1); eq(ps, Set.of("/v1/a")); ps.clear();
+        eq(ApiDocs.read(c, "http://h/openapi.json", Util.parse(doc.replace("\"/api\"", "\"https://other.test/api\"")), ps), 3); eq(ps, Set.of()); // 다른 호스트의 API 는 후보로 넘기지 않는다
+
+        // 문서나 자바스크립트에 적혀 있어도 /actuator 아래는 mappings 말고는 부르지 않는다
+        for (String p : List.of("/actuator/env", "/api/actuator/heapdump", "/Actuator/env/", "/actuator/{name}", "/manage/actuator/metrics/jvm", "/actuator/mappings2")) eq(p + ApiDocs.forbidden(p), p + true);
+        for (String p : List.of("/actuator", "/actuator/", "/actuator/mappings", "/api/actuator/mappings/", "/actuators/1")) eq(p + ApiDocs.forbidden(p), p + false);
+        eq(ApiDocs.read(c, "http://h/v3/api-docs", Util.parse("{\"openapi\":\"3\",\"paths\":{\"/actuator/env\":{\"get\":{}},\"/actuator/mappings\":{\"get\":{}},\"/a\":{\"get\":{}}}}"), ps), 3); eq(ps, Set.of("/actuator/mappings", "/a"));
+        var js = new Model.Discovered(); for (String[] k : new String[][]{{"/api/actuator/env", "unknown"}, {"/actuator/heapdump", "unknown"}, {"/actuator/env", "route"}, {"/api/ok", "unknown"}}) { var pc = new Model.PathCand(); pc.path = k[0]; pc.kind = k[1]; js.candidates.add(pc); }
+        eq(Normalize.unobserved(List.of(), js, new Model.Katana(), "/api").stream().map(x -> x.template).toList(), List.of("/api/ok")); var t0 = new Cfg(); t0.target = "http://h/"; eq(Normalize.routeSeeds(js, new Model.Katana(), t0, "/api"), List.of());
+
+        // 식별한 백엔드의 주소부터 부르고, 막힌 actuator 주소는 목록에 없다
+        var spring = new Model.Tech(); spring.kind = TechStack.BACKEND; spring.name = "Java/Spring"; var fast = new Model.Tech(); fast.kind = TechStack.BACKEND; fast.name = "FastAPI";
+        eq(ApiDocs.order(List.of(spring)).subList(0, 2), List.of("/v3/api-docs", "/api/v3/api-docs")); eq(ApiDocs.order(List.of(spring)).get(10), "/graphql"); eq(ApiDocs.order(List.of(fast)).get(0), "/openapi.json");
+        eq(ApiDocs.order(List.of()).stream().filter(p -> p.contains("actuator")).sorted().toList(), List.of("/actuator", "/actuator/mappings", "/api/actuator", "/api/actuator/mappings"));
+
+        // 모든 주소에 첫 화면을 주는 웹: 문서만 확보로 적고, 문서 요청은 20번까지, 제외 범위는 부르지 않는다
+        List<String> calls = Collections.synchronizedList(new ArrayList<>());
+        var s = srv(x -> { String p = x.getRequestURI().getPath(); calls.add(x.getRequestMethod() + " " + p); boolean d = p.equals("/api/v3/api-docs"); boolean act = p.equals("/actuator"); x.getResponseHeaders().add("content-type", d || act ? "application/json" : "text/html"); send(x, 200, d ? doc : act ? "{\"_links\":{}}" : p.equals("/swagger-ui/index.html") ? "<title>Swagger UI</title>" : "<div id=\"root\"></div>"); });
+        c.target = "http://127.0.0.1:" + s.getAddress().getPort() + "/"; c.scope = List.of("127.0.0.1"); c.excluded = Guard.rules(List.of("/api/actuator/*")); Guard.active = c;
+        var f = Discover.fingerprint(c);
+        eq(f.apiDocs.stream().filter(d -> d.result.equals(ApiDocs.FOUND)).map(d -> d.path + " " + d.endpointCount).toList(), List.of("/api/v3/api-docs 3")); eq(f.apiDocs.size(), 20);
+        eq(f.wellKnown.stream().map(w -> w.path).toList(), List.of("/api/v3/api-docs", "/swagger-ui/index.html", "/actuator")); // 로그인 없이 열린 주소는 문서가 아니어도 적고, 첫 화면은 적지 않는다
+        eq(calls.size(), 2 + Discover.WELL_KNOWN.size() + 20); eq(calls.stream().allMatch(x -> x.startsWith("GET ")), true); eq(calls.stream().anyMatch(x -> x.contains("/api/actuator")), false);
+        // 문서의 주소는 화면 후보가 아니라 API 후보로 넘어간다
+        var disc = Discover.scanBundles(c, f); var none = new Model.Katana();
+        eq(Normalize.unobserved(List.of(), disc, none, "").stream().map(x -> x.template + " " + x.source).toList(), List.of("/api/docs/{id} api-doc", "/api/hidden api-doc")); eq(Normalize.unobserved(List.of(), disc, none, "/api").size(), 2);
+        eq(Normalize.routeSeeds(disc, none, c, ""), List.of());
+        Guard.active = null; s.stop(0);
+        System.out.println("ok 공개 API 문서 찾기");
+    }
     static ScreenAccess.Look look(String u, ScreenAccess.Kind k) { return new ScreenAccess.Look("http://h" + u, k, "이유", null); }
     static Model.Summary seen(String role, ScreenAccess.Look... ls) {
         var s = new Model.Summary(); s.role = role; s.ok = true; s.pagesVisited = Arrays.stream(ls).map(l -> Crawl.pageKey(l.url())).distinct().toList();
@@ -279,6 +322,7 @@ public class SelfTest {
         guard();
         mask();
         stack();
+        docs();
         access();
         replay(); screens("/login"); screens("/signin");
 
