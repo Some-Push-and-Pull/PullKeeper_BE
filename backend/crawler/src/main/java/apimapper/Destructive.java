@@ -136,7 +136,7 @@ final class Destructive extends Crawl {
         context = Har.open(browser, cfg, role);
         Guard.Who who = scopeGuard(context, cfg); who.role = role; who.deletePhase = true; who.onBlocked = this::hold; who.onRedirect = this::holdRedirect; context.setDefaultTimeout(5000);
         state.action = tag; stamp();
-        context.onRequestFinished(this::record);
+        context.onRequestFinished(inTurn(context, this::record));
         page = Auth.login(context, cfg, role).page();
         page.onDialog(d -> ok(d::accept));
         Set<String> done = new HashSet<>();

@@ -137,7 +137,7 @@ class Crawl {
             return ok(() -> loc.click(opt.apply(1500)));
         }
     }
-    boolean click(Item it, double timeout) { t0 += Throttle.hold(page.url()); return clickEl(el(it.sig), it.hasInner, timeout); }
+    boolean click(Item it, double timeout) { t0 += Throttle.hold(page.url(), page); return clickEl(el(it.sig), it.hasInner, timeout); }
 
     @SuppressWarnings("unchecked")
     List<String> links() {
@@ -656,7 +656,7 @@ class Crawl {
         }
         if (DEBUG) context.onRequest(r -> { if (!r.method().equals("GET") && !r.url().contains("socket.io")) log("[debug]   req " + r.method() + " " + cut(r.url(), 100)); });
         stamp();
-        context.onRequestFinished(this::onFinished);
+        context.onRequestFinished(inTurn(context, this::onFinished));
         context.route((String u) -> isHttp(u) && inScope(u, cfg.scope) && !isPolling(u), this::onRoute);
         context.route((String u) -> isHttp(u) && Guard.zone(u, cfg) == Guard.Zone.SIBLING && !isPolling(u), r -> { if (r.request().resourceType().equals("document")) ok(r::fallback); else onRoute(r); });
 
@@ -738,7 +738,7 @@ class Crawl {
     }
     /** 화면을 열고 응답 코드와, 막아서 따라가지 않은 이동을 기억한다 */
     private Response load(String url, int timeout) {
-        lastNav = null; t0 += Throttle.hold(url); // 막혀서 기다린 시간은 역할의 제한 시간에서 뺀다
+        lastNav = null; t0 += Throttle.hold(url, page); // 막혀서 기다린 시간은 역할의 제한 시간에서 뺀다
         Response r = openFresh(page, url, timeout), n = r != null ? r : lastNav; // 제외 범위가 있으면 한 번씩 검사하며 옮겨 가서 r 이 비어 있다
         lastStatus = n == null ? 0 : n.status();
         leftTo = n != null && n.headers().containsKey("x-apimapper-status") ? n.headers().get("location") : null;

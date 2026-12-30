@@ -182,9 +182,22 @@ public final class Util {
     static void sleep(Page page, int ms) {
         try { page.waitForTimeout(ms); } catch (RuntimeException e) { nap(Math.min(ms, 100)); }
     }
+    /** 끝난 요청을 차례로 하나씩 처리한다. 화면 이동을 붙잡고 있는 동안 앞 화면의 응답 본문을 읽으면 서로 기다리다 멈추므로, 놓아준 뒤에 처리한다 */
+    static Consumer<Request> inTurn(BrowserContext c, Consumer<Request> one) {
+        Net st = NETS.get(c); Deque<Request> wait = new ArrayDeque<>(); boolean[] busy = {false};
+        Runnable run = () -> {
+            if (busy[0] || st.holding > 0) return;
+            busy[0] = true; try { for (Request q; st.holding == 0 && (q = wait.poll()) != null; ) one.accept(q); } finally { busy[0] = false; }
+        };
+        st.after.add(run); return r -> { wait.add(r); run.run(); };
+    }
+    /** 요청을 붙잡고 서버에 먼저 물어보는 동안을 표시한다 */
+    private static Consumer<Route> holding(BrowserContext c, Consumer<Route> h) {
+        Net st = NETS.get(c); return r -> { st.holding++; try { h.accept(r); } finally { if (--st.holding == 0) st.after.forEach(Runnable::run); } };
+    }
     static void nap(int ms) { if (ms > 0) try { Thread.sleep(ms); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } }
 
-    static final class Net { final Set<Request> open = Collections.newSetFromMap(new IdentityHashMap<>()); long last; int quiet; }
+    static final class Net { final Set<Request> open = Collections.newSetFromMap(new IdentityHashMap<>()); long last; int quiet, holding; final List<Runnable> after = new ArrayList<>(); }
     static final Map<BrowserContext, Net> NETS = Collections.synchronizedMap(new WeakHashMap<>());
     private static void trackNet(BrowserContext c, Cfg cfg) {
         Net st = new Net(); st.quiet = cfg.crawl.quietMs; NETS.put(c, st);
@@ -232,7 +245,7 @@ public final class Util {
         })""";
     private static final String HOP = "x-apimapper-hop";
     static Response open(Page page, String url, int timeout) {
-        Throttle.hold(url);
+        Throttle.hold(url, page);
         Response r = or(() -> page.navigate(url, new Page.NavigateOptions().setWaitUntil(com.microsoft.playwright.options.WaitUntilState.DOMCONTENTLOADED).setTimeout(timeout)), null);
         if (r == null || !r.headers().containsKey(HOP)) return r;
         // 검사하며 옮겨 가는 중이면 화면이 멈출 때까지 기다린다
@@ -246,7 +259,7 @@ public final class Util {
         trackNet(c, cfg);
         Guard.Who who = Guard.who(c);
         // 범위 안 주소가 서버 리다이렉트로 밖이나 제외 범위를 가리키면 따라가기 전에 막는다. 막으면 빈 화면을 주고 원래 상태 코드와 크기는 x-apimapper-status, x-apimapper-size 에 남긴다
-        c.route((String u) -> isHttp(u) && Guard.apiScope(u, cfg) && !isAsset(u) && !isPolling(u), route -> {
+        c.route((String u) -> isHttp(u) && Guard.apiScope(u, cfg) && !isAsset(u) && !isPolling(u), holding(c, route -> {
             Request req = route.request();
             boolean step = !cfg.excluded.isEmpty();
             if (step && req.resourceType().matches("xhr|fetch|image") && !or(req::headers, Map.<String, String>of()).toString().matches("(?is).*(text/event-stream|multipart/).*")) { hops(c, cfg, who, route); return; }
@@ -268,7 +281,7 @@ public final class Util {
                 }
                 route.fulfill(new Route.FulfillOptions().setResponse(resp));
             } catch (Exception e) { ok(route::abort); }
-        });
+        }));
         c.route((String u) -> isHttp(u), route -> { // 나중에 등록한 것이 먼저 돈다
             Request req = route.request(); String url = req.url(), m = req.method(), rt = req.resourceType();
             Guard.Zone z = Guard.zone(url, cfg);
@@ -280,7 +293,6 @@ public final class Util {
             if (why == null) {
                 if (z != Guard.Zone.OUT && !isAsset(url) && !isPolling(url) && rt.matches("xhr|fetch|document")) {
                     if (Throttle.fake(m, url)) { ok(() -> route.fulfill(new Route.FulfillOptions().setStatus(429).setContentType("text/plain").setBody(""))); return; }
-                    Throttle.space(url, 300); // 화면이 열리다 시간이 넘지 않게 짧게만 띄운다. 긴 기다림은 화면을 열기 전에 한다
                 }
                 ok(route::fallback); return;
             }

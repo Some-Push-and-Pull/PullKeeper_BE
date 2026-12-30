@@ -20,7 +20,7 @@ final class Disposable {
         Crawl c = new Crawl(cfg, acct, sink);
         c.context = Har.open(browser, cfg, acct);
         Guard.Who who = scopeGuard(c.context, cfg); who.role = acct; who.onBlocked = c::hold; who.onRedirect = c::holdRedirect; who.selfIds.addAll(selfIds); c.stamp();
-        c.context.onRequestFinished(req -> {
+        c.context.onRequestFinished(inTurn(c.context, req -> {
             try {
                 String rt = req.resourceType();
                 if (!Guard.apiScope(req.url(), cfg) || isAsset(req.url()) || !(rt.matches("xhr|fetch") || rt.equals("document") && !req.method().equals("GET"))) return;
@@ -31,7 +31,7 @@ final class Disposable {
                 if (!req.method().equals("GET")) c.state.writes.add(new Write(req.method(), req.url(), res.status()));
                 sink.add(c.exchange(req, res, body));
             } catch (RuntimeException e) { /* */ }
-        });
+        }));
         return c;
     }
     private void go(Page p, String u) { open(p, u); settle(p, 5000); }
