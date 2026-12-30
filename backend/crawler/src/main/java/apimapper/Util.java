@@ -194,6 +194,12 @@ public final class Util {
         });
         Consumer<Request> end = r -> { if (st.open.remove(r)) st.last = System.currentTimeMillis(); };
         c.onRequestFinished(end); c.onRequestFailed(end);
+        c.onResponse(r -> ok(() -> {
+            String url = r.url(), m = r.request().method(); if (!Guard.apiScope(url, cfg) || isAsset(url) || isPolling(url)) return;
+            Guard.Who w = Guard.who(c); String who = w.role == null ? "" : w.role.name, k = m + " " + url; int s = r.status();
+            if (!Throttle.limited(s)) { Throttle.passed(who, m, url); w.limited.remove(k); }
+            else if (Throttle.blocked(who, m, url, s, r.headers().get("retry-after"))) w.limited.add(k);
+        }));
     }
     static void settle(Page p) { settle(p, 2500); }
     /** 범위 안 요청이 모두 끝나고 잠시 조용해질 때까지 기다린 뒤, 화면 변화가 멈출 때까지 기다린다 */
@@ -226,6 +232,7 @@ public final class Util {
         })""";
     private static final String HOP = "x-apimapper-hop";
     static Response open(Page page, String url, int timeout) {
+        Throttle.hold(url);
         Response r = or(() -> page.navigate(url, new Page.NavigateOptions().setWaitUntil(com.microsoft.playwright.options.WaitUntilState.DOMCONTENTLOADED).setTimeout(timeout)), null);
         if (r == null || !r.headers().containsKey(HOP)) return r;
         // 검사하며 옮겨 가는 중이면 화면이 멈출 때까지 기다린다
@@ -270,7 +277,13 @@ public final class Util {
                 Progress.blocked(m, url); ok(() -> route.abort("blockedbyclient")); return;
             }
             String why = z == Guard.Zone.OUT ? null : Guard.why(cfg, who, m, url, READ.contains(m) ? null : bodyOf(req));
-            if (why == null) { ok(route::fallback); return; }
+            if (why == null) {
+                if (z != Guard.Zone.OUT && !isAsset(url) && !isPolling(url) && rt.matches("xhr|fetch|document")) {
+                    if (Throttle.fake(m, url)) { ok(() -> route.fulfill(new Route.FulfillOptions().setStatus(429).setContentType("text/plain").setBody(""))); return; }
+                    Throttle.space(url, 300); // 화면이 열리다 시간이 넘지 않게 짧게만 띄운다. 긴 기다림은 화면을 열기 전에 한다
+                }
+                ok(route::fallback); return;
+            }
             if (who.onBlocked != null && !(isAsset(url) && READ.contains(m)) && !isPolling(url)) ok(() -> who.onBlocked.accept(req, why));
             ok(() -> route.abort("aborted"));
         });
@@ -325,7 +338,7 @@ public final class Util {
     static Res send(HttpClient c, String method, String url, Map<String, String> headers, String body, int timeoutMs) {
         for (int hop = 0; ; hop++) {
             if (!Guard.mayCall(method, url, body)) return new Res(0, Map.of(), "");
-            Res r = once(c, method, url, headers, body, timeoutMs);
+            String at = url; Res r = Throttle.send(method, at, () -> once(c, method, at, headers, body, timeoutMs));
             String loc = r.h("location");
             if (c != HTTP_FOLLOW || hop >= 10 || r.status() < 300 || r.status() > 399 || loc == null) return r;
             url = U.of(loc, url).href();
