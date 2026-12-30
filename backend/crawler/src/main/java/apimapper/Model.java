@@ -14,6 +14,10 @@ public final class Model {
         boolean isHeld() { return Boolean.TRUE.equals(held); }
         /** 열려다 막은 화면 이동 */ boolean heldPage() { return isHeld() && "document".equals(resourceType) && "GET".equals(method); }
     }
+    /** 제출한 폼 하나 (3.3.6). forms.json 한 줄. result 는 SENT(보냄), HELD(막음), FAILED(끝까지 실패), NOT_SENT(제출하지 못함) */
+    public static class FormLog { public String role, page, form; public List<FormTry> attempts = new ArrayList<>(); public String result, /** FAILED 나 NOT_SENT 일 때만: VALIDATION, DUPLICATED, SERVER_ERROR, DISABLED, NO_REQUEST */ reason; }
+    /** 제출 한 번: 넣은 값, 나간 요청, 응답 코드(응답이 없으면 0), 오류 메시지 */
+    public static class FormTry { public Map<String, String> values = new LinkedHashMap<>(); public String method, url; public int status; public String message = ""; }
     /** 화면에서 찾은 누를 수 있는 요소 */
     public static class Item { public String sig, text = "", ctx = "", type = "", tpl; public boolean inHeader, hasInner, inForm, popup; public double y; public int tplN; }
     /** 크롤 중에는 누르지 않고 마지막 단계로 미뤄 둔 위험 버튼 */
