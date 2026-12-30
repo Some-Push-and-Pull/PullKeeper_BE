@@ -133,7 +133,7 @@ final class Destructive extends Crawl {
         List<Deferred> all = c.deferred;
         List<Deferred> todo = all.stream().filter(d -> !d.selfDestroy && want(d)).toList();
         if (todo.isEmpty()) return 0;
-        context = browser.newContext(ctxOpts());
+        context = Har.open(browser, cfg, role);
         Guard.Who who = scopeGuard(context, cfg); who.role = role; who.deletePhase = true; who.onBlocked = this::hold; who.onRedirect = this::holdRedirect; context.setDefaultTimeout(5000);
         state.action = tag; stamp();
         context.onRequestFinished(this::record);
@@ -209,7 +209,7 @@ final class Destructive extends Crawl {
             if (fresh == 0) break;
         }
         log("[" + tag + ":" + role.name + "] " + (consume ? "상태 변경" : "위험") + " 버튼 " + n + "개 실행");
-        ok(context::close);
+        Har.close(context);
         return n;
     }
     private static List<String> cat2(String a, List<String> b) { List<String> o = new ArrayList<>(); o.add(a); if (b != null) o.addAll(b); return o; }

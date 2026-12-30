@@ -627,7 +627,7 @@ class Crawl {
     /** 브라우저를 준비하고 로그인한다. 실패하면 sum.reason 에 이유가 남는다 */
     private boolean begin(Browser browser) {
         t0 = System.currentTimeMillis();
-        context = browser.newContext(ctxOpts());
+        context = Har.open(browser, cfg, role);
         Guard.Who who = scopeGuard(context, cfg); who.role = role; who.onBlocked = this::hold; who.onRedirect = this::holdRedirect;
         context.setDefaultTimeout(5000);
         Auth.Store as = new Auth.Store(); Auth.sniff(context, as, cfg);
@@ -655,7 +655,7 @@ class Crawl {
         });
         page.onDialog(d -> ok(state.dryRun ? d::accept : d::dismiss)); // confirm() 은 기본 취소, 요청이 보류되는 모의 실행 중에만 수락
         sum.role = role.name;
-        if (!auth.ok()) { ok(context::close); sum.reason = auth.reason(); return false; }
+        if (!auth.ok()) { Har.close(context); sum.reason = auth.reason(); return false; }
         page.onResponse(r -> { if (or(() -> r.request().isNavigationRequest() && r.frame() == page.mainFrame(), false)) lastNav = r; });
         loginKeys = auth.anonymous() ? null : authKeys();
         return true;
@@ -691,7 +691,7 @@ class Crawl {
         sum.revisits = revisitTotal; sum.held = state.held; sum.writes = state.writes.size(); sum.writeFails = (int) state.writes.stream().filter(w -> w.status >= 400).count();
         sum.seconds = (int) Math.round((System.currentTimeMillis() - t0) / 1000.0);
         log("[crawl:" + role.name + "] 완료: pages=" + visited.size() + ", actions=" + actions + ", api calls=" + count + ", " + sum.seconds + "s");
-        ok(context::close);
+        Har.close(context);
         return sum;
     }
 
@@ -925,7 +925,7 @@ class Crawl {
         sum.screens = screens; sum.notFound = new ArrayList<>(notFound); sum.pagesVisited = new ArrayList<>(visited);
         sink.forEach(x -> x.forced = true);
         log("[crawl:" + role.name + "] 안 열어 본 화면 " + rest.size() + "개 판정, 주소 " + n + "개를 엶");
-        ok(context::close);
+        Har.close(context);
     }
     /** 역할마다 남은 화면을 여는 데 쓰는 시간 상한 */
     static final int REST_MINUTES = 5;

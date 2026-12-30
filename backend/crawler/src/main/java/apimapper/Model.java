@@ -82,6 +82,9 @@ public final class Model {
         public List<ApiDoc> apiDocs = new ArrayList<>(); /** 문서에 적힌 API 주소. 02-discovered.json 의 후보로 넘긴다 */ @JsonIgnore public Set<String> docPaths = new LinkedHashSet<>(); }
     /** 공개 API 문서 주소를 부른 결과 하나 (3.1.3). result: FOUND, RESTRICTED, UNKNOWN, GRAPHQL, NONE. endpointCount 는 FOUND 일 때만 있다 */
     public static class ApiDoc { public String path, result; public int status; public Integer endpointCount; }
+    /** 역할 하나의 HAR 요청 수와 브라우저가 보낸 요청 수 (3.4.1) */
+    public static class HarCheck { public String role; public int harCount, eventCount; public List<HarMiss> missing = new ArrayList<>(); }
+    public static class HarMiss { public String method, url, resourceType, reason; }
     /** 식별한 기술 하나. kind: frontend, backend, webServer, buildTool */
     public static class Tech { public String kind, name; public List<String> evidence = new ArrayList<>(); }
     /** 헤더에 버전이 보임 (정보 노출 취약 후보) */

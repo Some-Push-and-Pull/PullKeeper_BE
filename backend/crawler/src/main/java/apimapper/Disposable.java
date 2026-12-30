@@ -18,7 +18,7 @@ final class Disposable {
 
     private Crawl session() { // 기록만 하는 가벼운 브라우저 세션
         Crawl c = new Crawl(cfg, acct, sink);
-        c.context = browser.newContext(ctxOpts());
+        c.context = Har.open(browser, cfg, acct);
         Guard.Who who = scopeGuard(c.context, cfg); who.role = acct; who.onBlocked = c::hold; who.onRedirect = c::holdRedirect; who.selfIds.addAll(selfIds); c.stamp();
         c.context.onRequestFinished(req -> {
             try {
@@ -100,7 +100,7 @@ final class Disposable {
                 ok = c.state.writes.subList(mark, c.state.writes.size()).stream().anyMatch(w -> w.status < 300);
             }
         }
-        ok(c.context::close);
+        Har.close(c.context);
         log("[disposable] 회원가입 " + (ok ? "성공" : "실패") + ": " + acct.username);
         return ok;
     }
@@ -135,7 +135,7 @@ final class Disposable {
             if (!seen.add(Crawl.classOf(x.sig))) continue;
             Crawl c = session(); c.state.page = x.page; c.state.action = "self-destroy:" + x.text;
             Auth.Result a = Auth.login(c.context, cfg, acct);
-            if (!a.ok()) { ok(c.context::close); break; }
+            if (!a.ok()) { Har.close(c.context); break; }
             Guard.who(c.context).selfDestroy = true;
             Page page = a.page(); page.onDialog(dl -> ok(dl::accept));
             c.state.writes.clear();
@@ -156,7 +156,7 @@ final class Disposable {
                 }
                 n++;
             }
-            ok(c.context::close);
+            Har.close(c.context);
         }
         log("[disposable] 자기 계정 파괴 동작 " + n + "개 실행 (계정 " + acct.username + ")");
         Map<String, String> sc = new LinkedHashMap<>(screens); sc.putAll(sum.screens); sum.screens = sc;
