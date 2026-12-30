@@ -12,6 +12,7 @@ import com.pullkeeper.common.exception.BusinessException;
 import com.pullkeeper.common.exception.GlobalExceptionHandler;
 import com.pullkeeper.crawl.CrawlErrorCode;
 import com.pullkeeper.view.dto.ExportFile;
+import com.pullkeeper.view.service.EndpointExportService;
 import com.pullkeeper.view.service.PostmanExportService;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -28,14 +29,15 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
-/** 스프링 서버와 DB 없이 VIEW-012의 상태 코드와 파일 응답 모양만 확인 */
+/** 스프링 서버와 DB 없이 VIEW-011과 012의 상태 코드와 파일 응답 모양만 확인 */
 class ExportControllerTest {
 
 	private static final Long ME = 7L;
 
+	private final EndpointExportService endpointService = mock(EndpointExportService.class);
 	private final PostmanExportService service = mock(PostmanExportService.class);
 	private final UserRepository users = mock(UserRepository.class);
-	private final MockMvc mvc = MockMvcBuilders.standaloneSetup(new ExportController(service))
+	private final MockMvc mvc = MockMvcBuilders.standaloneSetup(new ExportController(endpointService, service))
 			.setCustomArgumentResolvers(new CurrentUserResolver(users))
 			.setControllerAdvice(new GlobalExceptionHandler()).build();
 
@@ -65,6 +67,17 @@ class ExportControllerTest {
 		assertThat(response.getContentType()).isEqualTo("application/json");
 		assertThat(response.getHeader("Content-Disposition")).isEqualTo("attachment; filename*=UTF-8''%EC%A7%84%EB%8B%A8.json");
 		assertThat(response.getContentAsString(StandardCharsets.UTF_8)).isEqualTo("{\"item\":[]}");
+	}
+
+	@Test
+	@DisplayName("API 목록은 엑셀 형식의 파일로 준다")
+	void downloadsExcel() throws Exception {
+		when(endpointService.export(11L, ME)).thenReturn(new ExportFile("목록.xlsx", new byte[] {1, 2}));
+		MockHttpServletResponse response = mvc.perform(get("/crawl-runs/11/exports/endpoints")).andReturn().getResponse();
+		assertThat(response.getStatus()).isEqualTo(200);
+		assertThat(response.getContentType()).isEqualTo("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+		assertThat(response.getHeader("Content-Disposition")).isEqualTo("attachment; filename*=UTF-8''%EB%AA%A9%EB%A1%9D.xlsx");
+		assertThat(response.getContentAsByteArray()).containsExactly(1, 2);
 	}
 
 	@ParameterizedTest
