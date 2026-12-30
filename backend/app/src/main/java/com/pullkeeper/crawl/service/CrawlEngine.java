@@ -113,8 +113,8 @@ public class CrawlEngine {
 		config.put("outDir", run.getResultDir());
 		config.put("roles", engineRoles);
 		config.put("login", Map.of("successNotUrlContains", "login"));
-		Map<String, Object> crawl = new LinkedHashMap<>(Map.of(
-				"maxPagesPerRole", 150, "maxActionsPerRole", 1200, "maxMinutesPerRole", 25, "parallelRoles", 4));
+		// 화면 수, 동작 수, 시간 상한은 엔진이 사이트 종류별 설정(profiles/site-*.json)에서 고른다 (3.1.4)
+		Map<String, Object> crawl = new LinkedHashMap<>(Map.of("parallelRoles", 4));
 		crawl.put("denyUrlPatterns", List.of("/logout"));
 		// 제외 범위는 두 모드 모두 어떤 요청도 보내지 않는다 (2.4.4)
 		crawl.put("excludedPaths", run.getConfigSnapshotJson().get("excludedPaths"));

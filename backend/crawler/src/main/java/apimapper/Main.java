@@ -182,10 +182,10 @@ public final class Main {
         Fp fp; DiscFile df;
         if (only == null || only.equals("crawl")) {
             Progress.stage("fingerprint");
-            fp = Discover.fingerprint(cfg);
+            fp = Discover.fingerprint(cfg); cfg.site(fp.appliedProfile);
             Progress.stage("discover");
             df = new DiscFile();
-            if (cfg.discover.jsBundles) df.discovered = Discover.scanBundles(cfg, fp);
+            df.discovered = Discover.scanBundles(cfg, fp);
             if (cfg.discover.useKatana) df.katana = Discover.katana(cfg);
             writeJson(f("01-fingerprint.json"), fp); writeJson(f("02-discovered.json"), df);
             crawl(df.discovered, df.katana);

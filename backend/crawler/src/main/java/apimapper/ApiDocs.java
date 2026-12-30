@@ -38,9 +38,12 @@ final class ApiDocs {
     static boolean forbidden(String path) { return has(FORBIDDEN, path); }
     private static final java.util.regex.Pattern FORBIDDEN = rx("/actuator/(?!mappings/?(?:[?#]|\\z))[^/?#]");
 
+    /** /api 밖의 없는 주소. 화면을 지키는 로그인 검사가 /api 와 다를 수 있어 따로 본다 */
+    static final String MISSING_PAGE = "/pullkeeper-not-found";
+
     /** root: 첫 화면, err: 없는 API 주소의 응답. 보내지 못했으면 코드가 0 */
     static void find(Cfg cfg, Fp f, Res root, Res err) {
-        long end = System.currentTimeMillis() + TIME_LIMIT_MS; int sent = 0;
+        long end = System.currentTimeMillis() + TIME_LIMIT_MS; int sent = 0; Res page = null;
         for (String p : order(f.techStack)) {
             String url = U.of(p, cfg.target).href();
             if (!Guard.mayCall("GET", url, null)) continue;
@@ -48,13 +51,19 @@ final class ApiDocs {
             if (sent >= MAX_REQUESTS || left < 500) break;
             if (sent++ > 0) nap(100);
             Res r = send(HTTP, "GET", url, Map.of("Accept", "application/json, */*;q=0.5"), null, (int) Math.min(5000, left));
-            ApiDoc d = new ApiDoc(); d.path = p; d.status = r.status(); d.result = judge(p, r, err.status()); f.apiDocs.add(d);
+            boolean api = p.equals("/api") || p.startsWith("/api/");
+            if (!api && page == null && (r.status() == 401 || r.status() == 403 || r.status() == 200 && !r.body().equals(root.body()))) { // 필요할 때 한 번만 부르고, 20번 안에 넣어 센다
+                left = end - System.currentTimeMillis(); String miss = U.of(MISSING_PAGE, cfg.target).href(); page = new Res(0, Map.of(), "");
+                if (sent < MAX_REQUESTS && left >= 500 && Guard.mayCall("GET", miss, null)) { sent++; nap(100); page = send(HTTP, "GET", miss, Map.of("Accept", "application/json, */*;q=0.5"), null, (int) Math.min(5000, left)); }
+            }
+            Res none = api ? err : page == null ? new Res(0, Map.of(), "") : page;
+            ApiDoc d = new ApiDoc(); d.path = p; d.status = r.status(); d.result = judge(p, r, none.status()); f.apiDocs.add(d);
             if (d.result.equals(FOUND)) d.endpointCount = read(cfg, url, parse(r.body()), f.docPaths);
             // 문서가 아니어도 로그인 없이 열린 주소는 적는다. 첫 화면이나 없는 주소의 응답과 같으면 열린 것이 아니다
-            boolean open = r.status() == 200 && !r.body().equals(root.body()) && !r.body().equals(err.body());
+            boolean open = r.status() == 200 && !r.body().equals(root.body()) && !(r.status() == none.status() && r.body().equals(none.body()));
             if (open || !Set.of(NONE, UNKNOWN).contains(d.result)) f.wellKnown.add(Discover.seen(p, r));
         }
-        log("[fingerprint] API 문서 주소 " + sent + "개 확인: " + f.apiDocs.stream().filter(d -> !d.result.equals(NONE)).map(d -> d.path + "=" + d.result).toList() + ", 문서 속 주소 " + f.docPaths.size() + "개");
+        log("[fingerprint] API 문서 주소 " + f.apiDocs.size() + "개 확인: " + f.apiDocs.stream().filter(d -> !d.result.equals(NONE)).map(d -> d.path + "=" + d.result).toList() + ", 문서 속 주소 " + f.docPaths.size() + "개");
     }
 
     static String judge(String path, Res r, int missing) {

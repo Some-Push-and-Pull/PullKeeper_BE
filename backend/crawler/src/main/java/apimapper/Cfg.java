@@ -46,6 +46,7 @@ public class Cfg implements Cloneable {
     public boolean engineOnly;
 
     // 실행 중 채우는 값
+    transient JsonNode given = Util.M.createObjectNode(); // 설정 파일에 직접 적은 값
     transient Path out;
     transient List<Guard.Rule> excluded = List.of();
     transient Guard.Owned owned = new Guard.Owned(); // 도구가 만든 데이터. 여러 계정 스레드가 같이 쓴다
@@ -67,7 +68,7 @@ public class Cfg implements Cloneable {
     }
 
     static Cfg load(Path file) throws Exception {
-        Cfg c = Util.M.readValue(file.toFile(), Cfg.class);
+        Cfg c = Util.M.readValue(file.toFile(), Cfg.class); c.given = Util.M.readTree(file.toFile());
         if (c.login == null) c.login = new Login();
         if (c.scope == null) c.scope = List.of(U.of(c.target).hostname);
         c.excluded = Guard.rules(c.crawl.excludedPaths);
@@ -100,6 +101,18 @@ public class Cfg implements Cloneable {
         }
         Util.log("[dict] 공통 사전" + (c.profile != null ? " + 프로필 " + c.profile : " (엔진만)") + " · 위험 " + x.denyKeywords.size() + " · 탐침 단어 " + (c.probe.childWords.size() + c.probe.suffixWords.size()));
         return c;
+    }
+    /** 종류별 설정에서 바꿀 수 있는 값. 안전 모드 같은 값은 여기서 바뀌지 않는다 */
+    private static final Map<String, List<String>> SITE = Map.of("crawl", List.of("maxPagesPerRole", "maxActionsPerRole", "maxMinutesPerRole", "maxClicksPerPage"), "discover", List.of("jsBundles", "useKatana"));
+    /** 고른 종류의 수집 설정을 적용한다. 설정 파일에 직접 적은 값은 그대로 둔다 */
+    void site(String name) throws java.io.IOException {
+        JsonNode s = Util.M.readTree(root().resolve("profiles/site-" + name + ".json").toFile());
+        for (var e : SITE.entrySet()) {
+            var o = Util.M.createObjectNode();
+            for (String k : e.getValue()) if (s.path(e.getKey()).has(k) && !given.path(e.getKey()).has(k)) o.set(k, s.path(e.getKey()).get(k));
+            Util.M.readerForUpdating(e.getKey().equals("crawl") ? crawl : discover).readValue(o);
+        }
+        Util.log("[profile] " + name + " 적용: 화면 " + crawl.maxPagesPerRole + ", 동작 " + crawl.maxActionsPerRole + ", " + crawl.maxMinutesPerRole + "분, 화면마다 클릭 " + crawl.maxClicksPerPage + ", JS 번들 " + discover.jsBundles + ", katana " + discover.useKatana);
     }
     Cfg copy() { try { Cfg c = (Cfg) clone(); c.crawl = crawl.copy(); return c; } catch (CloneNotSupportedException e) { throw new RuntimeException(e); } }
 

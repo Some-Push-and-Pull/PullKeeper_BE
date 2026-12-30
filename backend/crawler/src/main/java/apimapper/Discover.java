@@ -13,7 +13,13 @@ final class Discover {
 
     static Fp fingerprint(Cfg cfg) {
         Fp f = new Fp(); long t0 = System.currentTimeMillis();
-        Res root = send(HTTP, "GET", cfg.target, Map.of(), null, 8000);
+        Res root = send(HTTP, "GET", cfg.target, Map.of(), null, 8000); String at = cfg.target;
+        for (int hop = 0; hop < 5 && root.status() >= 300 && root.status() < 400 && root.h("location") != null && System.currentTimeMillis() - t0 < 8000; hop++) { // 첫 주소가 로그인 화면 등으로 넘어가면 도착한 화면을 본다
+            String to = U.of(root.h("location"), at).href(); Res r = isHttp(to) ? send(HTTP, "GET", to, Map.of(), null, 8000) : null;
+            if (r == null || r.status() == 0) break; // 범위 밖이나 제외 범위
+            root = r; at = to;
+        }
+        if (!at.equals(cfg.target)) f.landed = at;
         String html = root.body();
         Matcher m = rx("<script[^>]+src=[\"']([^\"']+)[\"']").matcher(html);
         while (m.find()) f.scripts.add(m.group(1));
@@ -39,9 +45,17 @@ final class Discover {
         for (String k : List.of("content-security-policy", "x-frame-options", "strict-transport-security", "x-content-type-options")) if (root.h(k) != null) f.securityHeaders.put(k, root.h(k));
         f.type = spa ? "SPA (client-rendered)" : "server-rendered / hybrid";
         f.strategy = spa ? "브라우저 상호작용 크롤 위주 + JS 번들 문자열 추출 보강" : "링크 크롤(katana) 위주 + 브라우저 크롤 보강";
+        choose(f, spa);
         log("[fingerprint] " + f.type + ", scripts=" + f.scripts.size() + ", well-known hits=" + f.wellKnown.size());
         log("[fingerprint] " + f.techStack.stream().map(t -> t.kind + "=" + t.name).collect(Collectors.joining(", ")) + ", 버전 노출 " + f.versionLeaks.size() + "건");
         return f;
+    }
+    /** 종류에 맞는 수집 설정(profiles/site-*.json)을 고른다. 서버 렌더링과 혼합형은 아직 가리지 못해 혼합형으로 둔다 (3.1.4) */
+    private static void choose(Fp f, boolean spa) {
+        String marks = f.markers.entrySet().stream().filter(e -> e.getValue()).map(Map.Entry::getKey).collect(Collectors.joining(", "));
+        f.siteProfile = spa ? "spa" : "hybrid"; f.appliedProfile = "spa";
+        f.siteProfileReason = spa ? "첫 HTML 에 글이 거의 없고 SPA 흔적이 있음: " + marks : f.status == 0 ? "첫 응답을 받지 못해 종류를 알 수 없음" : "SPA 로 볼 근거가 부족해 서버 렌더링인지 혼합형인지 알 수 없음";
+        log("[fingerprint] 수집 설정 " + f.siteProfile + " (" + f.siteProfileReason + ")" + (spa ? "" : ". 이번에는 SPA 설정으로 실행"));
     }
     static WellKnown seen(String path, Res r) {
         WellKnown w = new WellKnown(); w.path = path; w.status = r.status(); w.contentType = r.ct(); w.size = r.body().length(); w.sample = cut(r.body(), 300);
@@ -56,10 +70,11 @@ final class Discover {
         p = p.replaceFirst("/+\\z", "");
         return p.isEmpty() ? "/" : p;
     }
+    /** 문서에 적힌 주소는 JS 번들을 읽지 않는 설정에서도 넘긴다 */
     static Discovered scanBundles(Cfg cfg, Fp fp) {
         Set<String> seen = new LinkedHashSet<>(), base = new LinkedHashSet<>();
         Deque<String> q = new ArrayDeque<>();
-        for (String s : fp.scripts) { String u = U.of(s, cfg.target).href(); if (inScope(u, cfg.scope)) q.add(u); }
+        if (cfg.discover.jsBundles) for (String s : fp.scripts) { String u = U.of(s, fp.landed == null ? cfg.target : fp.landed).href(); if (inScope(u, cfg.scope)) q.add(u); }
         Map<String, Set<String>> paths = new LinkedHashMap<>();
         Pattern chunk = Pattern.compile("[\"'`]((?:\\.{0,2}/)?(?:assets|static|js|chunks)/[^\"'`]+?\\.js)[\"'`]"), bu = Pattern.compile("baseURL\\s*:\\s*[\"'`]([^\"'`]+)[\"'`]"),
                 route = Pattern.compile("(?<![A-Za-z0-9_])path\\s*:\\s*([\"'`])([A-Za-z][A-Za-z0-9_\\-/:]*)\\1");

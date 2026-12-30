@@ -80,7 +80,9 @@ public final class Model {
     public static class WellKnown { public String path, contentType, sample; public int status, size; }
     public static class Fp { public String target, server, poweredBy, type, strategy; public int status; public Map<String, String> securityHeaders = new LinkedHashMap<>(); public Map<String, Boolean> markers = new LinkedHashMap<>(); public List<String> scripts = new ArrayList<>(); public List<WellKnown> wellKnown = new ArrayList<>();
         public List<Tech> techStack = new ArrayList<>(); public List<VersionLeak> versionLeaks = new ArrayList<>(); /** 없는 API 주소의 응답. 보내지 못했으면 없다 */ public WellKnown errorPage;
-        public List<ApiDoc> apiDocs = new ArrayList<>(); /** 문서에 적힌 API 주소. 02-discovered.json 의 후보로 넘긴다 */ @JsonIgnore public Set<String> docPaths = new LinkedHashSet<>(); }
+        public List<ApiDoc> apiDocs = new ArrayList<>(); /** 문서에 적힌 API 주소. 02-discovered.json 의 후보로 넘긴다 */ @JsonIgnore public Set<String> docPaths = new LinkedHashSet<>();
+        /** 첫 주소가 다른 주소로 넘어갔으면 도착한 주소 */ public String landed;
+        /** siteProfile: 종류를 보고 고른 수집 설정, appliedProfile: 실제로 쓴 설정 */ public String siteProfile, siteProfileReason, appliedProfile; }
     /** 공개 API 문서 주소를 부른 결과 하나 (3.1.3). result: FOUND, RESTRICTED, UNKNOWN, GRAPHQL, NONE. endpointCount 는 FOUND 일 때만 있다 */
     public static class ApiDoc { public String path, result; public int status; public Integer endpointCount; }
     /** 역할 하나의 HAR 요청 수와 브라우저가 보낸 요청 수 (3.4.1) */

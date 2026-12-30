@@ -1,0 +1,27 @@
+{
+  "_comment": "SPA 용 수집 설정. crawl 과 discover 는 엔진이 쓰는 값이고, 실행 설정(config.json)에 같은 이름이 있으면 그 값이 먼저다. spec 은 명세 3.1.4 의 나머지 값으로 아직 엔진이 읽지 않는다.",
+  "crawl": {
+    "maxPagesPerRole": 150,
+    "maxActionsPerRole": 1200,
+    "maxMinutesPerRole": 25,
+    "maxClicksPerPage": 80
+  },
+  "discover": {
+    "jsBundles": true,
+    "useKatana": false
+  },
+  "spec": {
+    "katanaDepth": 2,
+    "intensity": "high",
+    "stateBy": "dom",
+    "capture": [
+      "xhr",
+      "fetch"
+    ],
+    "replayJudge": "json",
+    "csrf": [
+      "cookie",
+      "header"
+    ]
+  }
+}
