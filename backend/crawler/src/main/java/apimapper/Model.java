@@ -12,6 +12,7 @@ public final class Model {
         /** 걸린 시간(밀리초), 자르기 전 응답 크기(바이트), 본문을 잘랐는지. 응답이 없으면 적지 않는다 */ public Integer timeMs, resSizeBytes; public Boolean resTruncated;
         /** 진입 판정을 하려고 연 화면의 요청. 그 역할이 쓰는 API 로 세지 않는다 */ @JsonIgnore public boolean forced;
         boolean isHeld() { return Boolean.TRUE.equals(held); }
+        /** 열려다 막은 화면 이동 */ boolean heldPage() { return isHeld() && "document".equals(resourceType) && "GET".equals(method); }
     }
     /** 화면에서 찾은 누를 수 있는 요소 */
     public static class Item { public String sig, text = "", ctx = "", type = "", tpl; public boolean inHeader, hasInner, inForm, popup; public double y; public int tplN; }
@@ -49,7 +50,7 @@ public final class Model {
     }
     public static class ByRole { public int count; public Map<String, Integer> statuses = new LinkedHashMap<>(); public Set<String> urls = new LinkedHashSet<>(); }
     public static class Endpoint {
-        public String key, method, template, origin, bodyKind; public boolean heldOnly, /** 화면이 부른 적 없고 주소를 짐작해 확인한 API. 화면 연결이 없다 */ probed;
+        public String key, method, template, origin, bodyKind, /** FULL(요청과 응답), REQUEST_ONLY(막아서 요청만). VIEW-007 */ recordState; public boolean heldOnly, /** 화면이 부른 적 없고 주소를 짐작해 확인한 API. 화면 연결이 없다 */ probed;
         public Collection<String> query = new LinkedHashSet<>(), body = new LinkedHashSet<>(), headers = new LinkedHashSet<>(), responseKeys = new LinkedHashSet<>(), concreteUrls = new LinkedHashSet<>();
         public Map<String, Collection<String>> pages = new LinkedHashMap<>();
         public Map<String, ByRole> byRole = new LinkedHashMap<>();
@@ -64,7 +65,7 @@ public final class Model {
     }
     public static class Tamper { public String role, header, value, result; public int status; }
     public static class Row { public String key, method, template, sampleUrl, sampleRole; public Map<String, Cell> roles = new LinkedHashMap<>(); public List<Tamper> tamper = new ArrayList<>(); public Boolean held, destructive; }
-    public static class ProbeRow { public String template, source, url; public Map<String, Cell> roles = new LinkedHashMap<>(); public boolean exists; /** 401 이나 500번대만 와서 있는지 알 수 없음. 그 외에는 적지 않는다 */ public Boolean inconclusive; @JsonIgnore public List<Exchange> calls = Collections.synchronizedList(new ArrayList<>()); }
+    public static class ProbeRow { public String template, source, url, /** 주소만 찾은 API 면 ADDRESS_ONLY */ recordState, /** 막아서 부르지 않은 이유 */ blockReason; public Map<String, Cell> roles = new LinkedHashMap<>(); public boolean exists; /** 401 이나 500번대만 와서 있는지 알 수 없음. 그 외에는 적지 않는다 */ public Boolean inconclusive; @JsonIgnore public List<Exchange> calls = Collections.synchronizedList(new ArrayList<>()); }
     public static class ReplayResult { public List<Row> results = new ArrayList<>(); public List<ProbeRow> probes = new ArrayList<>(); public String anyAuthRole; @JsonIgnore public List<Exchange> probeExchanges = new ArrayList<>(); }
     public static class Issue { public String severity, type, endpoint, role, url, detail; Issue() {} Issue(String s, String t, String e, String r, String u, String d) { severity = s; type = t; endpoint = e; role = r; url = u; detail = d; } }
     public static class PathCand { public String path, kind; public List<String> from = new ArrayList<>(); }

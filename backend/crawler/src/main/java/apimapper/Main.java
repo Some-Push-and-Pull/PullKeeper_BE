@@ -143,8 +143,8 @@ public final class Main {
         writeJson(f("screen-access.json"), rows);
         log("[access] 역할별 화면 진입 " + rows.size() + "칸: " + rows.stream().collect(Collectors.groupingBy(a -> a.access, TreeMap::new, Collectors.counting())));
     }
-    /** 진입 판정을 하려고 연 화면의 요청은 그 역할이 쓰는 API 가 아니다. 세면 권한 의심 표시가 사라진다 */
-    static List<Exchange> used(List<Exchange> xs) { return xs.stream().filter(x -> !x.forced).toList(); }
+    /** API 로 세지 않는 것: 진입 판정을 하려고 연 화면의 요청(세면 권한 의심 표시가 사라진다), 열려다 막은 화면 이동 */
+    static List<Exchange> used(List<Exchange> xs) { return xs.stream().filter(x -> !x.forced && !x.heldPage()).toList(); }
     /** 비밀번호 변경과 탈퇴가 있을 만한 화면 */
     static List<String> focus(List<Summary> known) {
         Pattern acct = rx("비밀번호|password|reset|초기화|탈퇴|withdraw|계정|account");
@@ -222,7 +222,7 @@ public final class Main {
         List<Exchange> extra = !late.isEmpty() ? late : readJson(f("05-destructive-exchanges.json"), XS, List.of());
         if (!extra.isEmpty()) {
             Set<String> before = Stream.concat(inv.stream().map(e -> e.key), rp.results.stream().map(r -> r.key)).collect(Collectors.toSet());
-            List<Exchange> both = new ArrayList<>(used(exchanges)); both.addAll(extra);
+            List<Exchange> both = new ArrayList<>(used(exchanges)); both.addAll(used(extra));
             inv = Normalize.buildInventory(both).stream().filter(e -> !isNoise(e, prefix)).toList();
             for (Endpoint e : inv) {
                 if (before.contains(e.key)) continue;

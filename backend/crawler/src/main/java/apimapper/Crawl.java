@@ -473,6 +473,7 @@ class Crawl {
     /** 쓰기 요청 보류: 위험 버튼 모의 실행 중에는 GET 이 아닌 요청 전부, 크롤 중에는 DELETE 를 항상. 기록만 하고 서버로 보내지 않는다 */
     private void onRoute(Route route) {
         Request req = route.request(); String m = req.method(), url = req.url(), pn = or(() -> U.of(url).pathname, "");
+        if (isAsset(url) && READ.contains(m)) { ok(route::fallback); return; } // 그림을 읽는 것은 기록하지 않는다. 저장과 삭제는 주소가 .png 로 끝나도 검사한다
         String why = Guard.why(cfg, Guard.who(context), m, url, READ.contains(m) ? null : bodyOf(req));
         if (why == null && !READ.contains(m) && !has(cfg.exemptRx, pn) && (state.hold || cfg.crawl.holdDeletes && m.equals("DELETE"))) why = Guard.DANGEROUS;
         if (why == null) { ok(route::fallback); return; }
@@ -516,8 +517,8 @@ class Crawl {
         if (DEBUG) context.onRequest(r -> { if (!r.method().equals("GET") && !r.url().contains("socket.io")) log("[debug]   req " + r.method() + " " + cut(r.url(), 100)); });
         stamp();
         context.onRequestFinished(this::onFinished);
-        context.route((String u) -> isHttp(u) && inScope(u, cfg.scope) && !isAsset(u) && !isPolling(u), this::onRoute);
-        context.route((String u) -> isHttp(u) && Guard.zone(u, cfg) == Guard.Zone.SIBLING && !isAsset(u) && !isPolling(u), r -> { if (r.request().resourceType().equals("document")) ok(r::fallback); else onRoute(r); });
+        context.route((String u) -> isHttp(u) && inScope(u, cfg.scope) && !isPolling(u), this::onRoute);
+        context.route((String u) -> isHttp(u) && Guard.zone(u, cfg) == Guard.Zone.SIBLING && !isPolling(u), r -> { if (r.request().resourceType().equals("document")) ok(r::fallback); else onRoute(r); });
 
         auth = Auth.login(context, cfg, role);
         page = auth.page();

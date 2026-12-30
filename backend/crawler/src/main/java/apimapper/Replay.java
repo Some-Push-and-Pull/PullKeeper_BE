@@ -103,7 +103,7 @@ final class Replay {
             List<Cfg.Role> quick = new ArrayList<>(); if (top != null) quick.add(top);
             roles.stream().filter(r -> r.level == 0).findFirst().ifPresent(quick::add);
             Queue<Candidate> q = new ConcurrentLinkedQueue<>(cands);
-            Set<String> seenT = ConcurrentHashMap.newKeySet(); cands.forEach(c -> seenT.add(c.template));
+            Set<String> seenT = ConcurrentHashMap.newKeySet(), known = inv.stream().map(e -> e.template).collect(Collectors.toSet()); cands.forEach(c -> seenT.add(c.template));
             List<ProbeRow> probes = Collections.synchronizedList(out.probes);
             while (!q.isEmpty()) {
                 List<Future<?>> fs = new ArrayList<>();
@@ -111,6 +111,8 @@ final class Replay {
                 for (var f : fs) join(f);
             }
             for (ProbeRow p : out.probes) out.probeExchanges.addAll(proven(p));
+            out.probes.removeIf(p -> p.blockReason != null && known.contains(p.template)); // 다른 메서드로 이미 목록에 있는 주소
+            for (ProbeRow p : out.probes) if ((p.blockReason != null || truthy(p.inconclusive)) && !known.contains(p.template)) p.recordState = "ADDRESS_ONLY";
             out.probes.sort((a, b) -> lc(a.template, b.template));
             out.results.sort((a, b) -> { int c = lc(a.template, b.template); return c != 0 ? c : lc(a.method, b.method); });
             log("[replay] endpoints=" + out.results.size() + ", candidate probes=" + out.probes.size() + " (존재 추정 " + out.probes.stream().filter(p -> p.exists).count() + ")");
@@ -206,9 +208,12 @@ final class Replay {
         return v;
     }
     private void probe(Candidate c, List<Cfg.Role> quick, Queue<Candidate> q, Set<String> seenT, List<ProbeRow> out) {
-        if (!Guard.mayCall("GET", c.url != null ? c.url : U.of(c.template.replaceAll("\\{[a-z]+\\}", "1"), cfg.target).href(), null)) return;
         ProbeRow row = new ProbeRow(); row.template = c.template; row.source = c.source;
         row.url = c.url != null ? c.url : U.of(c.template.replaceAll("\\{[a-z]+\\}", "1"), cfg.target).href();
+        if (!Guard.mayCall("GET", row.url, null)) { // 웹에서 찾은 주소는 부르지 않았다는 것과 이유를 남긴다. 사전으로 만든 주소는 남기지 않는다
+            if (!c.dictionary && Guard.zone(row.url, cfg) != Guard.Zone.OUT) { row.blockReason = Guard.why(cfg, new Guard.Who(), "GET", row.url, null); out.add(row); }
+            return;
+        }
         String url = row.url;
         java.util.function.Consumer<Cfg.Role> one = role -> {
             Res r = ask(row, url, role); Object[] b = baseline(url, role);
