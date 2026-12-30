@@ -9,11 +9,16 @@ public final class Model {
         public String role, page, action, method, url, resourceType, postData, resBody, blockReason;
         public Map<String, String> reqHeaders = Map.of(), resHeaders = Map.of();
         public int status; public Boolean held; public long ts;
+        /** 브라우저가 적은 보낸 시각과 응답이 끝난 시각. 모르면 0. ts 는 엔진이 기록한 시각이라 순서가 바뀔 수 있다 */ @JsonIgnore public long sent, done;
         /** 걸린 시간(밀리초), 자르기 전 응답 크기(바이트), 본문을 잘랐는지. 응답이 없으면 적지 않는다 */ public Integer timeMs, resSizeBytes; public Boolean resTruncated;
         /** 진입 판정을 하려고 연 화면의 요청. 그 역할이 쓰는 API 로 세지 않는다 */ @JsonIgnore public boolean forced;
         boolean isHeld() { return Boolean.TRUE.equals(held); }
         /** 열려다 막은 화면 이동 */ boolean heldPage() { return isHeld() && "document".equals(resourceType) && "GET".equals(method); }
     }
+    /** 제출한 폼 하나 (3.3.6). forms.json 한 줄. result 는 SENT(보냄), HELD(막음), FAILED(끝까지 실패), NOT_SENT(제출하지 못함) */
+    public static class FormLog { public String role, page, form; public List<FormTry> attempts = new ArrayList<>(); public String result, /** FAILED 나 NOT_SENT 일 때만: VALIDATION, DUPLICATED, SERVER_ERROR, DISABLED, NO_REQUEST */ reason; }
+    /** 제출 한 번: 넣은 값, 나간 요청, 응답 코드(응답이 없으면 0), 오류 메시지 */
+    public static class FormTry { public Map<String, String> values = new LinkedHashMap<>(); public String method, url; public int status; public String message = ""; }
     /** 화면에서 찾은 누를 수 있는 요소 */
     public static class Item { public String sig, text = "", ctx = "", type = "", tpl; public boolean inHeader, hasInner, inForm, popup; public double y; public int tplN; }
     /** 크롤 중에는 누르지 않고 마지막 단계로 미뤄 둔 위험 버튼 */
@@ -75,8 +80,14 @@ public final class Model {
     public static class WellKnown { public String path, contentType, sample; public int status, size; }
     public static class Fp { public String target, server, poweredBy, type, strategy; public int status; public Map<String, String> securityHeaders = new LinkedHashMap<>(); public Map<String, Boolean> markers = new LinkedHashMap<>(); public List<String> scripts = new ArrayList<>(); public List<WellKnown> wellKnown = new ArrayList<>();
         public List<Tech> techStack = new ArrayList<>(); public List<VersionLeak> versionLeaks = new ArrayList<>(); /** 없는 API 주소의 응답. 보내지 못했으면 없다 */ public WellKnown errorPage;
+        public List<ApiDoc> apiDocs = new ArrayList<>(); /** 문서에 적힌 API 주소. 02-discovered.json 의 후보로 넘긴다 */ @JsonIgnore public Set<String> docPaths = new LinkedHashSet<>();
         /** 첫 주소가 다른 주소로 넘어갔으면 도착한 주소 */ public String landed;
         /** siteProfile: 종류를 보고 고른 수집 설정, appliedProfile: 실제로 쓴 설정 */ public String siteProfile, siteProfileReason, appliedProfile; }
+    /** 공개 API 문서 주소를 부른 결과 하나 (3.1.3). result: FOUND, RESTRICTED, UNKNOWN, GRAPHQL, NONE. endpointCount 는 FOUND 일 때만 있다 */
+    public static class ApiDoc { public String path, result; public int status; public Integer endpointCount; }
+    /** 역할 하나의 HAR 요청 수와 브라우저가 보낸 요청 수 (3.4.1) */
+    public static class HarCheck { public String role; public int harCount, eventCount; public List<HarMiss> missing = new ArrayList<>(); }
+    public static class HarMiss { public String method, url, resourceType, reason; }
     /** 식별한 기술 하나. kind: frontend, backend, webServer, buildTool */
     public static class Tech { public String kind, name; public List<String> evidence = new ArrayList<>(); }
     /** 헤더에 버전이 보임 (정보 노출 취약 후보) */

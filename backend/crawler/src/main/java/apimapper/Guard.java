@@ -154,7 +154,7 @@ final class Guard {
         private static final Pattern TITLE = rx("^(name|title|subject|label|body|text|content|message)\\z");
 
         /** 본 자리 하나. segs: 주소에서 번호를 뺀 낱말들, parent: 바로 위 대상(document|1). segs 가 null 이면 자리를 모른다 */
-        private record Spot(String kind, Set<String> segs, String parent, long at) {
+        record Spot(String kind, Set<String> segs, String parent, long at) {
             boolean near(Spot o) {
                 if (segs == null || o.segs == null) return true;
                 if (parent != null && o.parent != null && kindOf(parent).equals(kindOf(o.parent)) && !parent.equals(o.parent)) return false;
@@ -175,7 +175,7 @@ final class Guard {
         /** 주소가 가리키는 대상 {종류, 번호}. /posts/5/comments/9 → comment, 9. 번호가 없으면 null */
         static String[] target(String url) { var l = chain(url); return l.isEmpty() ? null : new String[]{l.get(l.size() - 1).getValue().kind, l.get(l.size() - 1).getKey()}; }
         /** 주소에 있는 대상을 위에서부터: /posts/5/comments/9 → (5, post), (9, comment) */
-        private static List<Map.Entry<String, Spot>> chain(String url) {
+        static List<Map.Entry<String, Spot>> chain(String url) {
             List<Map.Entry<String, Spot>> out = new ArrayList<>(); List<String> s = segs(url);
             Set<String> words = new HashSet<>(); String parent = null;
             for (int i = 0; i < s.size(); i++) {
@@ -201,6 +201,10 @@ final class Guard {
             }
             return false;
         }
+        /** 그 시각보다 먼저 조회에 보인 번호인지. 도구가 넣은 제목이 붙은 것도 센다. 데이터의 주인(Owners)이 쓴다 */
+        synchronized boolean knew(String id, Spot at) {
+            return java.util.stream.Stream.of(seen, made).flatMap(m -> m.getOrDefault(id, List.of()).stream()).anyMatch(s -> s.at < at.at && s.like(at) && s.near(at));
+        }
         /** 도구가 만든 것이거나, 도구가 만든 것의 아래에 있는 것 (만든 문서의 버전, 만든 조직의 구성원) */
         synchronized boolean has(String url) { return chain(url).stream().anyMatch(e -> mine(e.getKey(), e.getValue())); }
         /** 주소의 마지막 번호를 도구가 만든 같은 종류의 번호로 바꾼 주소들 */
@@ -219,9 +223,9 @@ final class Guard {
                 if (!chain.isEmpty()) { var t = chain.get(chain.size() - 1); made.getOrDefault(t.getKey(), new ArrayList<>()).removeIf(m -> m.kind.equals(t.getValue().kind) && m.near(t.getValue())); }
                 return;
             }
-            List<String> s = segs(url); int e = s.size(); boolean many = false;
-            while (e > 0 && VERB.matcher(s.get(e - 1)).find()) many |= MANY.matcher(s.get(--e)).find();
             if (method.equals("GET")) {
+                List<String> s = segs(url); int e = s.size();
+                while (e > 0 && VERB.matcher(s.get(e - 1)).find()) e--;
                 if (e == 0) return;
                 boolean one = idLike(s.get(e - 1)) && !chain.isEmpty();
                 Spot at = one ? chain.get(chain.size() - 1).getValue() : spot(s, e, chain);
@@ -231,16 +235,24 @@ final class Guard {
                 return;
             }
             for (var t : chain) put(touched, t.getKey(), new Spot(t.getValue().kind, t.getValue().segs, t.getValue().parent, start)); // 고치거나 아래에 무언가를 더한 것은 그 전부터 있던 것이다
-            if (e == 0 || !method.equals("POST") || idLike(s.get(e - 1)) || NOT_CREATE.matcher(s.get(e - 1)).find()) return;
-            Spot c = spot(s, e, chain); Spot at = new Spot(c.kind, c.segs, c.parent, start);
+            if (method.equals("POST")) created(url, body, status == 200 ? null : location, start).forEach(t -> put(made, t.getKey(), t.getValue()));
+        }
+        /** 성공한 POST 가 만든 것의 번호. 로그인, 검색처럼 만들지 않는 요청이면 비어 있다. 데이터의 주인(Owners)도 같은 규칙을 쓴다 */
+        static List<Map.Entry<String, Spot>> created(String url, String body, String location, long at) {
+            List<Map.Entry<String, Spot>> out = new ArrayList<>(), chain = chain(url);
+            List<String> s = segs(url); int e = s.size(); boolean many = false;
+            while (e > 0 && VERB.matcher(s.get(e - 1)).find()) many |= MANY.matcher(s.get(--e)).find();
+            if (e == 0 || idLike(s.get(e - 1)) || NOT_CREATE.matcher(s.get(e - 1)).find()) return out;
+            Spot c = spot(s, e, chain), here = new Spot(c.kind, c.segs, c.parent, at);
             JsonNode j = parse(body);
             if (j != null) for (String w : List.of("", "data", "result", "item", c.kind)) {
                 JsonNode n = w.isEmpty() ? j : j.path(w);
                 for (JsonNode o : List.of(n, n.path(c.kind))) // 부모를 돌려준 응답({id, comments: [...]})의 번호는 만든 것의 번호가 아니다
-                    if (o.isObject() && !holds(o, c.kind)) for (String id : ids(o, c.kind)) if (!s.contains(id)) put(made, id, at);
-                if (many) for (JsonNode l : n.isArray() ? List.of(n) : lists(n)) for (JsonNode o : l) if (o.isObject()) for (String id : ids(o, c.kind)) put(made, id, at); // 한꺼번에 만들기
+                    if (o.isObject() && !holds(o, c.kind)) for (String id : ids(o, c.kind)) if (!s.contains(id)) out.add(Map.entry(id, here));
+                if (many) for (JsonNode l : n.isArray() ? List.of(n) : lists(n)) for (JsonNode o : l) if (o.isObject()) for (String id : ids(o, c.kind)) out.add(Map.entry(id, here)); // 한꺼번에 만들기
             }
-            if (location != null && status != 200) or(() -> { var l = chain(U.of(location, url).href()); if (!l.isEmpty()) { var t = l.get(l.size() - 1); put(made, t.getKey(), new Spot(t.getValue().kind, t.getValue().segs, t.getValue().parent, start)); } return null; }, null);
+            if (location != null) ok(() -> { var l = chain(U.of(location, url).href()); if (!l.isEmpty()) { var t = l.get(l.size() - 1); out.add(Map.entry(t.getKey(), new Spot(t.getValue().kind, t.getValue().segs, t.getValue().parent, at))); } });
+            return out;
         }
         /** 번호로 끝나지 않는 주소(목록, 만들기)의 자리 */
         private static Spot spot(List<String> s, int e, List<Map.Entry<String, Spot>> chain) {

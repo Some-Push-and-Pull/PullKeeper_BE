@@ -20,6 +20,7 @@ class EngineResultReader {
 		return new EngineResult(
 				List.of(read(dir, "inventory.json", EngineResult.Api[].class)),
 				List.of(read(dir, "03-crawls.json", EngineResult.Crawl[].class)),
+				List.of(read(dir, "screen-access.json", EngineResult.Entry[].class)),
 				read(dir, "04-replay.json", EngineResult.Replay.class),
 				readCalls(dir),
 				List.of(read(dir, "04-probe-exchanges.json", EngineResult.Call[].class)));
@@ -34,11 +35,17 @@ class EngineResultReader {
 		return calls;
 	}
 
+	/** 데이터의 주인. 엔진이 만들지 못했거나 예전 결과면 파일이 없음 */
+	List<ResourceOwnerSaver.Owner> readOwners(Path dir) {
+		return Files.exists(dir.resolve("resource-owners.json"))
+				? List.of(read(dir, "resource-owners.json", ResourceOwnerSaver.Owner[].class)) : List.of();
+	}
+
 	private <T> T read(Path dir, String name, Class<T> type) {
 		try {
 			return json.readValue(Files.readString(dir.resolve(name)), type);
 		} catch (IOException | RuntimeException e) {
-			throw new IllegalStateException("엔진 결과 파일을 읽을 수 없음: " + name, e);
+			throw new ResultSaveException("엔진 결과 파일을 읽을 수 없음: " + name, e);
 		}
 	}
 }

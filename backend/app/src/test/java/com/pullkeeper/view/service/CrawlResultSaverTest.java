@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import com.pullkeeper.crawl.entity.CrawlRun;
 import com.pullkeeper.view.entity.CollectSource;
@@ -14,12 +15,15 @@ import com.pullkeeper.view.entity.Endpoint;
 import com.pullkeeper.view.entity.EndpointParam;
 import com.pullkeeper.view.entity.EndpointRoleAccess;
 import com.pullkeeper.view.entity.EndpointSource;
+import com.pullkeeper.view.entity.Exchange;
+import com.pullkeeper.view.entity.ExchangeKind;
 import com.pullkeeper.view.entity.Screen;
 import com.pullkeeper.view.entity.ScreenRoleView;
 import com.pullkeeper.view.repository.EndpointParamRepository;
 import com.pullkeeper.view.repository.EndpointRepository;
 import com.pullkeeper.view.repository.EndpointRoleAccessRepository;
 import com.pullkeeper.view.repository.EndpointSourceRepository;
+import com.pullkeeper.view.repository.ResourceOwnerRepository;
 import com.pullkeeper.view.repository.ScreenRepository;
 import com.pullkeeper.view.repository.ScreenRoleViewRepository;
 import java.nio.file.Files;
@@ -53,6 +57,7 @@ class CrawlResultSaverTest {
 	private final ExchangeSaver exchangeSaver = mock(ExchangeSaver.class);
 	private String inventory;
 	private String crawls;
+	private String entries;
 	private String replay;
 	private String probeCalls;
 
@@ -74,14 +79,20 @@ class CrawlResultSaverTest {
 				  "samples":[{"role":"role1#11","url":"http://sample.test:8080/api/documents/1","status":0,"blockReason":"SAFE_MODE"}]}]
 				""";
 		crawls = """
-				[{"role":"anonymous","ok":true,"pagesVisited":["/"],"screens":{"/":"screens/anonymous/root.jpg"}},
-				 {"role":"role1#11","ok":true,"pagesVisited":["/","/documents/{id}?tab=info","/admin"],
-				  "screens":{"/":"screens/role1#11/root.jpg","/documents/{id}?tab=info":"screens/role1#11/documents_id.jpg","/admin":"screens/role1#11/admin.jpg"}},
-				 {"role":"role2#21","ok":true,"pagesVisited":["/","/admin"],"screens":{"/":"screens/role2#21/root.jpg"}},
-				 {"role":"role2#22","ok":true,"pagesVisited":[],"screens":{}},
-				 {"role":"role3#31","ok":false,"reason":"login failed","pagesVisited":[],"screens":{}},
-				 {"role":"disposable","ok":true,"pagesVisited":["/welcome"],"screens":{"/welcome":"screens/disposable/welcome.jpg"}}]
+				[{"role":"anonymous","ok":true},
+				 {"role":"role1#11","ok":true,"pagesVisited":["/","/old-page"],"notFound":["/old-page"]},
+				 {"role":"role2#21","ok":true},{"role":"role2#22","ok":true},
+				 {"role":"role3#31","ok":false,"reason":"login failed"},{"role":"disposable","ok":true}]
 				""";
+		entries = "[" + String.join(",",
+				entry("anonymous", "/", "\"access\":\"ENTERED\",\"capture\":\"screens/anonymous/root.jpg\",\"capturedAt\":\"2026-12-29T10:20:30\""),
+				entry("role1#11", "/admin", "\"access\":\"ENTERED\",\"url\":\"http://sample.test/admin\",\"capture\":\"screens/role1#11/admin.jpg\""),
+				entry("role2#21", "/admin", "\"access\":\"DENIED\",\"isEstimated\":true,\"blockedUrls\":[\"/admin\"]"),
+				entry("role2#22", "/admin", "\"access\":\"DENIED\",\"isEstimated\":false,\"capture\":\"screens/role2#22/admin.jpg\""),
+				entry("role3#31", "/admin", "\"access\":\"UNKNOWN\",\"reason\":\"로그인 실패\""),
+				entry("anonymous", "/admin", "\"access\":\"LOGIN_REDIRECT\",\"redirectTo\":\"/login\""),
+				entry("role2#21", "/documents/{id}", "\"access\":\"UNKNOWN\",\"reason\":\"시간 초과\""),
+				entry("role2#22", "/documents/{id}", "\"access\":\"ENTERED\",\"blockedUrls\":[\"/documents/9\"]")) + "]";
 		replay = """
 				{"results":[
 				  {"key":"GET /api/documents/{id}","method":"GET","template":"/api/documents/{id}","sampleUrl":"http://sample.test:8080/api/documents/1",
@@ -105,8 +116,9 @@ class CrawlResultSaverTest {
 	@DisplayName("화면과 역할, API와 역할마다 한 줄씩 있고 이유 없는 미확인이 없다")
 	void leavesNoBlank() throws Exception {
 		save();
-		assertThat(all(Screen.class)).hasSize(4);
-		assertThat(all(ScreenRoleView.class)).hasSize(16);
+		assertThat(all(Screen.class)).hasSize(3);
+		assertThat(all(ScreenRoleView.class)).hasSize(12)
+				.allMatch(v -> v.getAccess().name().equals("UNKNOWN") == (v.getUnknownReason() != null));
 		assertThat(all(Endpoint.class)).hasSize(5);
 		assertThat(all(EndpointRoleAccess.class)).hasSize(20)
 				.allMatch(a -> a.getResult().name().equals("UNKNOWN") == (a.getUnknownReason() != null));
@@ -132,7 +144,7 @@ class CrawlResultSaverTest {
 	@Test
 	@DisplayName("같은 역할에서 로그인에 실패한 계정의 허용은 판정에 넣지 않는다")
 	void ignoresAccountThatFailedToLogIn() throws Exception {
-		crawls = crawls.replace("\"ok\":true,\"pagesVisited\":[],", "\"ok\":false,\"pagesVisited\":[],");
+		crawls = crawls.replace("\"role2#22\",\"ok\":true", "\"role2#22\",\"ok\":false");
 		inventory = inventory.replace("\"disposable\":{", "\"role2#22\":{");
 		save();
 		assertThat(access("GET", "/api/admin/users", STAFF)).isEqualTo("FORBIDDEN null NONE");
@@ -238,13 +250,69 @@ class CrawlResultSaverTest {
 	}
 
 	@Test
-	@DisplayName("진입 판정이 없으므로 모두 미확인과 이유로 적고, 사진이 있으면 경로를 남긴다")
-	void leavesScreenAccessUnknown() throws Exception {
+	@DisplayName("화면 진입 판정과 이유, 실제 주소, 넘어간 주소, 막힌 주소, 캡처를 저장한다")
+	void savesScreenAccess() throws Exception {
 		save();
-		assertThat(view("/admin", ADMIN)).isEqualTo("UNKNOWN 사진은 있지만 진입 여부를 아직 판정하지 않음 screens/role1#11/admin.jpg");
-		assertThat(view("/admin", STAFF)).isEqualTo("UNKNOWN 열었지만 도착을 확인하지 못함 null");
-		assertThat(view("/documents/{id}", STAFF)).isEqualTo("UNKNOWN 이 역할로 열지 않음 null");
-		assertThat(view("/", GUEST)).isEqualTo("UNKNOWN 로그인 실패 null");
+		assertThat(view("/admin", ADMIN)).isEqualTo("ENTERED false null screens/role1#11/admin.jpg");
+		assertThat(viewRow("/admin", ADMIN).getRawUrl()).isEqualTo("http://sample.test/admin");
+		assertThat(view("/admin", ANONYMOUS)).isEqualTo("LOGIN_REDIRECT false null null");
+		assertThat(viewRow("/admin", ANONYMOUS).getRedirectTo()).isEqualTo("/login");
+		assertThat(viewRow("/", ANONYMOUS).getCapturedAt()).isEqualTo("2026-12-29T10:20:30");
+		assertThat(view("/admin", GUEST)).isEqualTo("UNKNOWN false 로그인 실패 null");
+		assertThat(view("/", STAFF)).isEqualTo("UNKNOWN false 이 역할로 열지 않음 null");
+	}
+
+	@Test
+	@DisplayName("같은 역할의 계정이 여럿이면 하나라도 열렸을 때 진입으로 적고, 거부는 추정이 아닌 것을 먼저 고른다")
+	void mergesAccountsOfRole() throws Exception {
+		save();
+		assertThat(view("/documents/{id}", STAFF)).isEqualTo("ENTERED false null null");
+		assertThat(viewRow("/documents/{id}", STAFF).getBlockedUrlsJson()).containsExactly("/documents/9");
+		assertThat(view("/admin", STAFF)).isEqualTo("DENIED false null screens/role2#22/admin.jpg");
+	}
+
+	@Test
+	@DisplayName("한 역할만 404인 화면은 추정 표시와 함께 거부로 저장하고, 모두 404라 엔진이 뺀 화면은 저장하지 않는다")
+	void skipsScreenMissingForAll() throws Exception {
+		entries = entries.replace(entry("role2#22", "/admin", "\"access\":\"DENIED\",\"isEstimated\":false,\"capture\":\"screens/role2#22/admin.jpg\"") + ",", "");
+		save();
+		assertThat(view("/admin", STAFF)).isEqualTo("DENIED true null null");
+		assertThat(all(Screen.class)).extracting(Screen::getRouteTemplate).doesNotContain("/old-page");
+	}
+
+	@Test
+	@DisplayName("역할별 권한에 판정의 근거가 된 요청을 잇는다. 화면에서 성공했으면 그 요청, 아니면 판정이 같은 계정의 요청이다")
+	void linksEvidence() throws Exception {
+		when(exchangeSaver.save(any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
+			Map<String, Long> ids = call.getArgument(5);
+			Long documents = ids.get("GET /api/documents/{id}");
+			Long users = ids.get("GET /api/admin/users");
+			return List.of(exchange(901, documents, ADMIN, 11L, ExchangeKind.CROSS_REPLAY, 404),
+					exchange(902, documents, ADMIN, 11L, ExchangeKind.CRAWLED, 200),
+					exchange(903, documents, STAFF, 21L, ExchangeKind.CRAWLED, 403),
+					exchange(904, documents, STAFF, 22L, ExchangeKind.CROSS_REPLAY, 403),
+					exchange(905, users, STAFF, 21L, ExchangeKind.CROSS_REPLAY, 403),
+					exchange(906, users, STAFF, 22L, ExchangeKind.CROSS_REPLAY, 200),
+					exchange(907, documents, ANONYMOUS, null, ExchangeKind.CROSS_REPLAY, 401),
+					exchange(908, ids.get("GET /api/health"), ANONYMOUS, null, ExchangeKind.PROBE, 200));
+		});
+		save();
+		assertThat(accessRow("GET", "/api/documents/{id}", ADMIN).getExchangeId()).isEqualTo(902);
+		assertThat(accessRow("GET", "/api/documents/{id}", STAFF).getExchangeId()).isEqualTo(904);
+		assertThat(accessRow("GET", "/api/documents/{id}", ANONYMOUS).getExchangeId()).isEqualTo(907);
+		assertThat(accessRow("GET", "/api/documents/{id}", GUEST).getExchangeId()).isNull();
+		assertThat(accessRow("GET", "/api/admin/users", STAFF).getExchangeId()).isEqualTo(906);
+		assertThat(accessRow("GET", "/api/health", ANONYMOUS).getExchangeId()).isEqualTo(908);
+		assertThat(accessRow("DELETE", "/api/documents/{id}", ADMIN).getExchangeId()).isNull();
+	}
+
+	private static Exchange exchange(long id, Long endpointId, long roleId, Long accountId, ExchangeKind kind, int status) {
+		return Exchange.builder().id(id).endpointId(endpointId).targetRoleId(roleId).targetAccountId(accountId).kind(kind)
+				.statusCode(status).build();
+	}
+
+	private static String entry(String role, String template, String values) {
+		return "{\"role\":\"%s\",\"template\":\"%s\",%s}".formatted(role, template, values);
 	}
 
 	@Test
@@ -261,16 +329,20 @@ class CrawlResultSaverTest {
 	void rejectsBadResult() {
 		String good = replay;
 		replay = good.replace("ERROR_5XX", "SOMETHING_NEW");
-		assertThatThrownBy(this::save).isInstanceOf(IllegalStateException.class).hasMessageContaining("SOMETHING_NEW")
+		assertThatThrownBy(this::save).isInstanceOf(ResultSaveException.class).hasMessageContaining("SOMETHING_NEW")
 				.hasMessageContaining("GET /api/admin/users");
 		replay = good;
-		crawls = crawls.replace("screens/anonymous/root.jpg", "../../secret.jpg");
-		assertThatThrownBy(this::save).isInstanceOf(IllegalStateException.class).hasMessageContaining("결과 폴더 밖");
+		String goodEntries = entries;
+		entries = entries.replace("screens/anonymous/root.jpg", "../../secret.jpg");
+		assertThatThrownBy(this::save).isInstanceOf(ResultSaveException.class).hasMessageContaining("결과 폴더 밖");
+		entries = goodEntries.replace("LOGIN_REDIRECT", "SOMETHING_NEW");
+		assertThatThrownBy(this::save).isInstanceOf(ResultSaveException.class).hasMessageContaining("screen-access.json");
 	}
 
 	private void save() throws Exception {
 		Files.writeString(dir.resolve("inventory.json"), inventory);
 		Files.writeString(dir.resolve("03-crawls.json"), crawls);
+		Files.writeString(dir.resolve("screen-access.json"), entries);
 		Files.writeString(dir.resolve("04-replay.json"), replay);
 		Files.writeString(dir.resolve("03-exchanges.json"), "[]");
 		Files.writeString(dir.resolve("04-probe-exchanges.json"), probeCalls);
@@ -278,7 +350,8 @@ class CrawlResultSaverTest {
 		new CrawlResultSaver(new EngineResultReader(json), json, repository(ScreenRepository.class),
 				repository(ScreenRoleViewRepository.class), repository(EndpointRepository.class),
 				repository(EndpointSourceRepository.class), repository(EndpointParamRepository.class),
-				repository(EndpointRoleAccessRepository.class), exchangeSaver)
+				repository(EndpointRoleAccessRepository.class), exchangeSaver,
+				new ResourceOwnerSaver(new EngineResultReader(json), repository(ResourceOwnerRepository.class)))
 				.save(CrawlRun.builder().id(1L).projectId(1L).configSnapshotJson(SNAPSHOT).resultDir(dir.toString()).build());
 	}
 
@@ -324,10 +397,13 @@ class CrawlResultSaverTest {
 		return one(Endpoint.class, e -> e.getMethod().equals(method) && e.getPathTemplate().equals(template));
 	}
 
-	private String access(String method, String template, long roleId) {
+	private EndpointRoleAccess accessRow(String method, String template, long roleId) {
 		Long id = endpoint(method, template).getId();
-		EndpointRoleAccess a = one(EndpointRoleAccess.class,
-				x -> x.getEndpointId().equals(id) && x.getTargetRoleId() == roleId);
+		return one(EndpointRoleAccess.class, x -> x.getEndpointId().equals(id) && x.getTargetRoleId() == roleId);
+	}
+
+	private String access(String method, String template, long roleId) {
+		EndpointRoleAccess a = accessRow(method, template, roleId);
 		return a.getResult() + " " + a.getUnknownReason() + " " + a.getSuspicion();
 	}
 
@@ -338,9 +414,13 @@ class CrawlResultSaverTest {
 		return p.getValueType() + " " + p.getExampleValue() + " " + p.getRequired();
 	}
 
-	private String view(String template, long roleId) {
+	private ScreenRoleView viewRow(String template, long roleId) {
 		Long id = one(Screen.class, s -> s.getRouteTemplate().equals(template)).getId();
-		ScreenRoleView v = one(ScreenRoleView.class, x -> x.getScreenId().equals(id) && x.getTargetRoleId() == roleId);
-		return v.getAccess() + " " + v.getUnknownReason() + " " + v.getCaptureFileKey();
+		return one(ScreenRoleView.class, x -> x.getScreenId().equals(id) && x.getTargetRoleId() == roleId);
+	}
+
+	private String view(String template, long roleId) {
+		ScreenRoleView v = viewRow(template, roleId);
+		return v.getAccess() + " " + v.isEstimated() + " " + v.getUnknownReason() + " " + v.getCaptureFileKey();
 	}
 }

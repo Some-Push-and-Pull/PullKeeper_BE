@@ -22,7 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class ScreenListService {
 
 	/** MySQL의 글자 순서는 ~를 글자보다 앞에 놓아, 고정 조각이 먼저 오도록 서버에서 정렬 */
-	private static final Comparator<Screen> ORDER =
+	static final Comparator<Screen> ORDER =
 			Comparator.comparingInt(Screen::getSegmentCount).thenComparing(Screen::getSortKey);
 
 	private final CrawlRunAccess runAccess;

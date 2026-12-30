@@ -10,4 +10,7 @@ public interface TargetRoleRepository extends JpaRepository<TargetRole, Long> {
 	List<TargetRole> findByProjectId(Long projectId);
 
 	List<TargetRole> findByProjectIdAndHiddenAtIsNullOrderById(Long projectId);
+
+	/** 숨긴 역할도 포함 */
+	boolean existsByIdAndProjectId(Long id, Long projectId);
 }

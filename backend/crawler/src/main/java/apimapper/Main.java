@@ -61,6 +61,8 @@ public final class Main {
         log("[crawl] 라우트 시드 " + seeds.size() + "개");
         exchanges = new ArrayList<>(readJson(f("03-exchanges.json"), XS, List.of()).stream().filter(x -> roleFilter != null && !roleFilter.contains(x.role)).toList());
         crawls = new ArrayList<>(readJson(f("03-crawls.json"), CS, List.of()).stream().filter(c -> roleFilter != null && !roleFilter.contains(c.role)).toList());
+        oldForms = readJson(f("forms.json"), new TypeReference<List<FormLog>>() {}, List.of()).stream().filter(x -> roleFilter != null && !roleFilter.contains(x.role)).toList();
+        Har.begin(cfg, r -> roleFilter == null || roleFilter.contains(r));
         cfg.store = ValueStore.from(exchanges); // 모든 권한이 공유하는 값 저장소
         cfg.paramRoutes = disc.candidates.stream().filter(c -> c.kind.equals("route") && c.path.matches(".*/:[A-Za-z].*")).map(c -> c.path).toList();
         log("[crawl] 파라미터 라우트 " + cfg.paramRoutes.size() + "개 (시나리오 깊이 " + cfg.crawl.scenarioDepth + ")");
@@ -77,7 +79,7 @@ public final class Main {
                 done[i] = new Done(sink, s);
                 List<Exchange> xs = new ArrayList<>(exchanges); List<Summary> cs = new ArrayList<>(crawls);
                 for (Done d : done) if (d != null) { xs.addAll(d.sink); cs.add(d.sum); }
-                writeJson(f("03-exchanges.json"), xs); writeJson(f("03-crawls.json"), cs);
+                writeJson(f("03-exchanges.json"), xs); writeJson(f("03-crawls.json"), cs); saveForms();
             }
         };
         Runnable startDisp = () -> { // 첫 로그인 계정이 끝나면 바로 시작해 남은 계정, 상태 변경 단계와 겹쳐 돈다
@@ -120,6 +122,14 @@ public final class Main {
             useChecked(c, disc, kat, exchanges);
             writeJson(f("03-exchanges.json"), exchanges);
         }
+        saveForms();
+    }
+    static List<FormLog> oldForms = List.of();
+    /** 역할과 화면마다 제출한 폼과 결과 (3.3.6). 다시 돌리지 않은 역할의 줄은 그대로 둔다 */
+    static void saveForms() {
+        List<FormLog> all = new ArrayList<>(oldForms); synchronized (Crawl.FORMS) { all.addAll(Crawl.FORMS); }
+        List<String> order = cfg.roles.stream().map(r -> r.name).toList(); all.sort(Comparator.comparingInt(x -> { int i = order.indexOf(x.role); return i < 0 ? order.size() : i; }));
+        writeJson(f("forms.json"), all);
     }
     /** 모든 역할이 찾은 화면을 모아, 역할마다 아직 열지 않은 화면만 연다 (3.7.4). 상태 변경과 삭제가 화면을 바꾸기 전에 한다 */
     static void openRest(List<Cfg.Role> todo) {
@@ -181,7 +191,7 @@ public final class Main {
             crawl(df.discovered, df.katana);
         } else {
             fp = M.readValue(f("01-fingerprint.json").toFile(), Fp.class); df = M.readValue(f("02-discovered.json").toFile(), DiscFile.class);
-            exchanges = readJson(f("03-exchanges.json"), XS, List.of()); crawls = readJson(f("03-crawls.json"), CS, List.of());
+            exchanges = readJson(f("03-exchanges.json"), XS, List.of()); crawls = readJson(f("03-crawls.json"), CS, List.of()); oldForms = readJson(f("forms.json"), new TypeReference<List<FormLog>>() {}, List.of()); Har.begin(cfg, r -> false);
         }
         if ("crawl".equals(only)) { Progress.done(Map.of("seconds", sec(t0))); return; }
         List<Cfg.Role> roles = new ArrayList<>(cfg.roles);
@@ -219,6 +229,7 @@ public final class Main {
         Cfg.Role last = checked();
         if (last != null && onlyOne(last) && !noDestructive && (only == null || only.equals("destructive"))) useChecked(last, df.discovered, df.katana, late); // 역할에 하나뿐인 계정은 권한 확인이 끝난 뒤에
         if (!late.isEmpty()) writeJson(f("05-destructive-exchanges.json"), late);
+        if (!Crawl.FORMS.isEmpty()) saveForms();
         List<Exchange> extra = !late.isEmpty() ? late : readJson(f("05-destructive-exchanges.json"), XS, List.of());
         if (!extra.isEmpty()) {
             Set<String> before = Stream.concat(inv.stream().map(e -> e.key), rp.results.stream().map(r -> r.key)).collect(Collectors.toSet());
@@ -238,6 +249,9 @@ public final class Main {
         List<Endpoint> found = Normalize.buildInventory(readJson(f("04-probe-exchanges.json"), XS, List.of())).stream().filter(e -> !keys.contains(e.key)).toList();
         found.forEach(e -> { e.probed = true; e.pages.clear(); });
         if (!found.isEmpty()) { inv = new ArrayList<>(inv); inv.addAll(found); inv.sort((a, b) -> { int c = lc(a.template, b.template); return c != 0 ? c : lc(a.method, b.method); }); }
+        List<Exchange> kept = new ArrayList<>(exchanges); kept.addAll(extra); List<Row> replayed = rp.results;
+        // 주인을 찾지 못해도 나머지 결과는 그대로 쓴다. 파일이 없으면 저장하는 쪽이 건너뛴다
+        if (!ok(() -> { var owners = Owners.find(kept, replayed); writeJson(f("resource-owners.json"), owners); log("[owners] 데이터의 주인 확정 " + owners.stream().filter(o -> o.certainty.equals(Owners.CONFIRMED)).count() + "건, 추정 " + owners.stream().filter(o -> o.certainty.equals(Owners.ESTIMATED)).count() + "건"); })) log("[owners] 데이터의 주인을 찾지 못함");
         Progress.stage("report");
         List<Issue> issues = Replay.findIssues(roles, inv, rp);
         Path report = Report.write(cfg, fp, df.discovered, df.katana, crawls, inv, rp, issues, roles, prefix);

@@ -16,6 +16,7 @@ final class RunRoles {
 	private final List<Role> all = new ArrayList<>();
 	private final Map<String, Role> byAccount = new HashMap<>();
 	private final Map<Role, String> names = new HashMap<>();
+	private final Map<Long, String> aliases = new HashMap<>();
 	private Role anonymous;
 
 	RunRoles(Map<String, Object> configSnapshot) {
@@ -30,7 +31,9 @@ final class RunRoles {
 				anonymous = converted;
 			}
 			for (Object account : (List<?>) role.get("accounts")) {
-				byAccount.put(String.valueOf(((Map<?, ?>) account).get("accountId")), converted);
+				Map<?, ?> values = (Map<?, ?>) account;
+				byAccount.put(String.valueOf(values.get("accountId")), converted);
+				aliases.put(number(values.get("accountId")), (String) values.get("alias"));
 			}
 		}
 	}
@@ -42,6 +45,11 @@ final class RunRoles {
 	/** 실행 당시의 역할 이름 */
 	String displayName(Role role) {
 		return names.get(role);
+	}
+
+	/** 실행 당시의 계정 별칭. 비로그인은 계정이 없어 null */
+	String alias(Long accountId) {
+		return aliases.get(accountId);
 	}
 
 	/** 엔진이 스스로 가입한 일회용 계정(disposable)과 실행 당시 없던 계정은 빈 값 */

@@ -32,7 +32,7 @@ final class AccessJudge {
 				if (engineResult != null && engineResult.startsWith("CLIENT_")) {
 					yield unknown(UnknownReason.BAD_VALUE);
 				}
-				throw new IllegalStateException("모르는 권한 결과: " + engineResult + " (" + api + ")");
+				throw new ResultSaveException("모르는 권한 결과: " + engineResult + " (" + api + ")");
 			}
 		};
 	}

@@ -7,7 +7,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/** 자체 점검: 보내도 되는 요청인지, 비밀번호 가리기, 바뀐 버튼 찾기, 범위 밖 리다이렉트 차단, 늦은 응답의 동작 기록, 역할별 화면 진입 판정, 화면 사진. 실행: java -cp ... apimapper.SelfTest */
+/** 자체 점검: 보내도 되는 요청인지, 비밀번호 가리기, 바뀐 버튼 찾기, 범위 밖 리다이렉트 차단, 늦은 응답의 동작 기록, 공개 API 문서 찾기, 역할별 화면 진입 판정, 화면 사진, 폼 제출, HAR 저장. 실행: java -cp ... apimapper.SelfTest */
 public class SelfTest {
     static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError(a + " != " + b); }
     static String sim(List<String> items, String t, boolean last) {
@@ -127,6 +127,49 @@ public class SelfTest {
         System.out.println("ok 사이트 종류별 수집 설정");
     }
 
+    static void docs() throws Exception {
+        java.util.function.BiFunction<Integer, String, Util.Res> json = (s, b) -> res(s, b, "content-type", "application/json");
+        String doc = "{\"openapi\":\"3.0.1\",\"servers\":[{\"url\":\"/api\"}],\"paths\":{\"/docs/{docId}\":{\"get\":{},\"delete\":{},\"parameters\":[]},\"/hidden\":{\"get\":{}}}}";
+        eq(ApiDocs.judge("/v3/api-docs", json.apply(200, doc), 401), ApiDocs.FOUND);
+        // 없는 주소에 첫 화면이나 401 을 주는 웹에서 문서가 있다고 하지 않는다
+        eq(ApiDocs.judge("/docs", res(200, "<div id=root></div>", "content-type", "text/html"), 404), ApiDocs.NONE); eq(ApiDocs.judge("/docs", res(200, doc, "content-type", "text/html"), 404), ApiDocs.NONE);
+        eq(ApiDocs.judge("/api/docs", json.apply(200, "{\"data\":[]}"), 404), ApiDocs.UNKNOWN); eq(ApiDocs.judge("/api/docs", json.apply(200, "{\"paths\":3}"), 404), ApiDocs.UNKNOWN);
+        eq(ApiDocs.judge("/api/docs", json.apply(401, "{}"), 401), ApiDocs.UNKNOWN); eq(ApiDocs.judge("/api/docs", json.apply(401, "{}"), 404), ApiDocs.RESTRICTED); eq(ApiDocs.judge("/api/docs", json.apply(403, "{}"), 0), ApiDocs.UNKNOWN);
+        eq(ApiDocs.judge("/docs", json.apply(404, doc), 404), ApiDocs.NONE); eq(ApiDocs.judge("/docs", NONE, 404), ApiDocs.UNKNOWN); eq(ApiDocs.judge("/docs", res(500, "x"), 500), ApiDocs.UNKNOWN);
+        eq(ApiDocs.judge("/graphql", json.apply(400, "{\"errors\":[{\"message\":\"Must provide query\"}]}"), 404), ApiDocs.GRAPHQL); eq(ApiDocs.judge("/api", json.apply(400, "{\"errors\":[{\"message\":\"x\"}]}"), 404), ApiDocs.UNKNOWN);
+
+        Cfg c = new Cfg(); c.scope = List.of("h"); Set<String> ps = new LinkedHashSet<>();
+        eq(ApiDocs.read(c, "http://h/v3/api-docs", Util.parse(doc), ps), 3); eq(ps, Set.of("/api/docs/{docId}", "/api/hidden")); ps.clear();
+        eq(ApiDocs.read(c, "http://h/v2/api-docs", Util.parse("{\"swagger\":\"2.0\",\"basePath\":\"/v1/\",\"paths\":{\"/a\":{\"post\":{}}}}"), ps), 1); eq(ps, Set.of("/v1/a")); ps.clear();
+        eq(ApiDocs.read(c, "http://h/openapi.json", Util.parse(doc.replace("\"/api\"", "\"https://other.test/api\"")), ps), 3); eq(ps, Set.of()); // 다른 호스트의 API 는 후보로 넘기지 않는다
+
+        // 문서나 자바스크립트에 적혀 있어도 /actuator 아래는 mappings 말고는 부르지 않는다
+        for (String p : List.of("/actuator/env", "/api/actuator/heapdump", "/Actuator/env/", "/actuator/{name}", "/manage/actuator/metrics/jvm", "/actuator/mappings2")) eq(p + ApiDocs.forbidden(p), p + true);
+        for (String p : List.of("/actuator", "/actuator/", "/actuator/mappings", "/api/actuator/mappings/", "/actuators/1")) eq(p + ApiDocs.forbidden(p), p + false);
+        eq(ApiDocs.read(c, "http://h/v3/api-docs", Util.parse("{\"openapi\":\"3\",\"paths\":{\"/actuator/env\":{\"get\":{}},\"/actuator/mappings\":{\"get\":{}},\"/a\":{\"get\":{}}}}"), ps), 3); eq(ps, Set.of("/actuator/mappings", "/a"));
+        var js = new Model.Discovered(); for (String[] k : new String[][]{{"/api/actuator/env", "unknown"}, {"/actuator/heapdump", "unknown"}, {"/actuator/env", "route"}, {"/api/ok", "unknown"}}) { var pc = new Model.PathCand(); pc.path = k[0]; pc.kind = k[1]; js.candidates.add(pc); }
+        eq(Normalize.unobserved(List.of(), js, new Model.Katana(), "/api").stream().map(x -> x.template).toList(), List.of("/api/ok")); var t0 = new Cfg(); t0.target = "http://h/"; eq(Normalize.routeSeeds(js, new Model.Katana(), t0, "/api"), List.of());
+
+        // 식별한 백엔드의 주소부터 부르고, 막힌 actuator 주소는 목록에 없다
+        var spring = new Model.Tech(); spring.kind = TechStack.BACKEND; spring.name = "Java/Spring"; var fast = new Model.Tech(); fast.kind = TechStack.BACKEND; fast.name = "FastAPI";
+        eq(ApiDocs.order(List.of(spring)).subList(0, 2), List.of("/v3/api-docs", "/api/v3/api-docs")); eq(ApiDocs.order(List.of(spring)).get(10), "/graphql"); eq(ApiDocs.order(List.of(fast)).get(0), "/openapi.json");
+        eq(ApiDocs.order(List.of()).stream().filter(p -> p.contains("actuator")).sorted().toList(), List.of("/actuator", "/actuator/mappings", "/api/actuator", "/api/actuator/mappings"));
+
+        // 모든 주소에 첫 화면을 주는 웹: 문서만 확보로 적고, 문서 요청은 20번까지, 제외 범위는 부르지 않는다
+        List<String> calls = Collections.synchronizedList(new ArrayList<>());
+        var s = srv(x -> { String p = x.getRequestURI().getPath(); calls.add(x.getRequestMethod() + " " + p); boolean d = p.equals("/api/v3/api-docs"); boolean act = p.equals("/actuator"); x.getResponseHeaders().add("content-type", d || act ? "application/json" : "text/html"); send(x, 200, d ? doc : act ? "{\"_links\":{}}" : p.equals("/swagger-ui/index.html") ? "<title>Swagger UI</title>" : "<div id=\"root\"></div>"); });
+        c.target = "http://127.0.0.1:" + s.getAddress().getPort() + "/"; c.scope = List.of("127.0.0.1"); c.excluded = Guard.rules(List.of("/api/actuator/*")); Guard.active = c;
+        var f = Discover.fingerprint(c);
+        eq(f.apiDocs.stream().filter(d -> d.result.equals(ApiDocs.FOUND)).map(d -> d.path + " " + d.endpointCount).toList(), List.of("/api/v3/api-docs 3")); eq(f.apiDocs.size(), 20);
+        eq(f.wellKnown.stream().map(w -> w.path).toList(), List.of("/api/v3/api-docs", "/swagger-ui/index.html", "/actuator")); // 로그인 없이 열린 주소는 문서가 아니어도 적고, 첫 화면은 적지 않는다
+        eq(calls.size(), 2 + Discover.WELL_KNOWN.size() + 20); eq(calls.stream().allMatch(x -> x.startsWith("GET ")), true); eq(calls.stream().anyMatch(x -> x.contains("/api/actuator")), false);
+        // 문서의 주소는 화면 후보가 아니라 API 후보로 넘어간다
+        var disc = Discover.scanBundles(c, f); var none = new Model.Katana();
+        eq(Normalize.unobserved(List.of(), disc, none, "").stream().map(x -> x.template + " " + x.source).toList(), List.of("/api/docs/{id} api-doc", "/api/hidden api-doc")); eq(Normalize.unobserved(List.of(), disc, none, "/api").size(), 2);
+        eq(Normalize.routeSeeds(disc, none, c, ""), List.of());
+        Guard.active = null; s.stop(0);
+        System.out.println("ok 공개 API 문서 찾기");
+    }
     static ScreenAccess.Look look(String u, ScreenAccess.Kind k) { return new ScreenAccess.Look("http://h" + u, k, "이유", null); }
     static Model.Summary seen(String role, ScreenAccess.Look... ls) {
         var s = new Model.Summary(); s.role = role; s.ok = true; s.pagesVisited = Arrays.stream(ls).map(l -> Crawl.pageKey(l.url())).distinct().toList();
@@ -257,15 +300,17 @@ public class SelfTest {
             else if (p.equals("/busy")) send(x, 200, "<p id=n></p><script>setInterval(()=>{n.textContent=Math.random()},50)</script>");
             else if (p.equals("/late")) send(x, 200, "<p>이동 중</p><script>fetch('/api/slow').then(()=>{location.href='/end'})</script>");
             else if (p.equals("/end")) send(x, 200, "<h1>도착</h1>");
+            else if (p.equals("/pic.svg")) { try { Thread.sleep(500); } catch (InterruptedException e) { return; } x.getResponseHeaders().set("content-type", "image/svg+xml"); send(x, 200, "<svg xmlns='http://www.w3.org/2000/svg' width='1280' height='200'><rect width='1280' height='200' fill='#f0f'/></svg>"); }
+            else if (p.equals("/below")) send(x, 200, "<style>body{margin:0}@keyframes f{from{opacity:0}to{opacity:1}}</style><div style='height:800px;background:#0a0;animation:f 60s'></div><div style='height:8000px'></div><img src=/pic.svg loading=lazy width=1280 height=200 style='display:block'>");
             else if (p.equals("/huge")) send(x, 200, "<style>body{margin:0}</style><div style='height:40000px;width:3000px;background:#0ff'></div>");
-            else send(x, 200, head + body + "<a href=/gone>g</a><a href=/late>l</a><a href=/huge>h</a><script>alert('안내')</script>");
+            else send(x, 200, head + body + "<a href=/gone>g</a><a href=/late>l</a><a href=/huge>h</a><a href=/below>b</a><script>alert('안내')</script>");
         });
         Cfg c = new Cfg(); c.target = "http://127.0.0.1:" + s.getAddress().getPort() + "/"; c.scope = List.of("127.0.0.1"); c.crawl.readOnly = true; c.crawl.dummyEmail = "a@b.c"; c.crawl.dummyEmails = List.of("a@b.c");
         c.out = java.nio.file.Files.createTempDirectory("shots"); c.DENIED = c.SUBMIT = c.CANCEL = c.EXIT = c.exemptRx = Util.rx("(?!)"); Guard.active = c;
         var role = new Cfg.Role(); role.name = "anon"; c.roles.add(role); Main.cfg = c;
         try (var b = new Util.Session(c)) {
             var sum = new Crawl(c, role, new ArrayList<>()).run(b.browser, List.of());
-            eq(new TreeMap<>(sum.screens), new TreeMap<>(Map.of("/", "screens/anon/root.png", "/end", "screens/anon/end.png", "/huge", "screens/anon/huge.png"))); eq(sum.notFound.contains("/gone"), true); eq(sum.shotAt.keySet(), sum.screens.keySet());
+            eq(new TreeMap<>(sum.screens), new TreeMap<>(Map.of("/", "screens/anon/root.png", "/end", "screens/anon/end.png", "/huge", "screens/anon/huge.png", "/below", "screens/anon/below.png"))); eq(sum.notFound.contains("/gone"), true); eq(sum.shotAt.keySet(), sum.screens.keySet());
             for (String f : sum.screens.values()) { // 원본마다 작은 사진이 옆에 있다
                 byte[] h = java.nio.file.Files.readAllBytes(c.out.resolve(Crawl.thumbOf(f))); eq(h[0] == (byte) 0xff && h[1] == (byte) 0xd8, true);
                 var i = javax.imageio.ImageIO.read(c.out.resolve(Crawl.thumbOf(f)).toFile()); eq(i.getWidth() + "x" + i.getHeight(), "344x215");
@@ -276,12 +321,27 @@ public class SelfTest {
             eq(rgb(full, 900, 400), 0x00aa00); eq(rgb(full, 900, 2900), 0x0000ff); // 다 뜬 뒤, 누르기 전의 모습을 끝까지
             eq(near(rgb(th, 300, 5), 0x00aa00) && near(rgb(th, 300, 210), 0x00aa00), true);
             var huge = javax.imageio.ImageIO.read(c.out.resolve("screens/anon/huge.png").toFile()); eq(huge.getWidth() + "x" + huge.getHeight(), "1280x" + Crawl.MAX_SHOT);
+            // 화면을 내려야 불러오는 그림과 천천히 나타나는 화면도 다 뜬 모습으로
+            var below = javax.imageio.ImageIO.read(c.out.resolve("screens/anon/below.png").toFile()); eq(below.getHeight(), 9000); eq(rgb(below, 600, 8900), 0xff00ff); eq(rgb(below, 600, 400), 0x00aa00);
             // 계속 바뀌는 화면은 상한까지만 기다린다
             var page = b.browser.newContext(Util.ctxOpts()).newPage(); page.navigate(c.target + "busy"); long t = System.currentTimeMillis(); eq(Util.still(page, 1500), false); eq(System.currentTimeMillis() - t < 3000, true);
             page.navigate(c.target + "end"); eq(Util.still(page, 3000), true);
         }
         eq(Crawl.thumbOf("screens/a.b/docs_{id}.png"), "screens/a.b/docs_{id}_thumb.jpg");
         Guard.active = null; s.stop(0);
+        // 없는 주소를 확인할 때 이미 연 첫 화면도, 5초 넘게 걸리는 응답까지 기다려 찍는다
+        var slow = srv(x -> {
+            String p = x.getRequestURI().getPath(); x.getResponseHeaders().add("content-type", "text/html; charset=utf-8");
+            if (p.equals("/api/slow")) try { Thread.sleep(7000); } catch (InterruptedException e) { return; }
+            if (p.contains("no-such")) send(x, 404, "<p>없음</p>"); else if (p.startsWith("/api")) send(x, 200, "{}");
+            else send(x, 200, "<style>body{margin:0}#t{height:800px;background:#888}</style><div id=t>불러오는 중</div><script>fetch('/api/slow').then(()=>{t.style.background='#0a0'})</script>");
+        });
+        c.target = "http://127.0.0.1:" + slow.getAddress().getPort() + "/"; c.out = java.nio.file.Files.createTempDirectory("shots"); Guard.active = c;
+        try (var b = new Util.Session(c)) {
+            new Crawl(c, role, new ArrayList<>()).run(b.browser, List.of());
+            eq(rgb(javax.imageio.ImageIO.read(c.out.resolve("screens/anon/root.png").toFile()), 900, 400), 0x00aa00);
+        }
+        Guard.active = null; slow.stop(0);
         System.out.println("ok 화면 사진과 작은 사진");
     }
 
@@ -333,6 +393,96 @@ public class SelfTest {
             Guard.active = null; s2.stop(0);
         }
         System.out.println("ok 401 이나 500 이 먼저 와도 다른 주소로 확인");
+    }
+
+    /** 역할마다 HAR 원문 저장: 요청 수 비교, 비밀번호 가리기, 잘린 본문, 순서, 저장 실패 */
+    static void har() throws Exception {
+        String pw = "Har#Pass-77&x"; Mask.add(pw); byte[] png = ("\u0089PNG\u00ff\u0000" + pw + "\u00fe").getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+        var s = srv(x -> {
+            String p = x.getRequestURI().getPath(); x.getRequestBody().readAllBytes(); if (p.equals("/api/slow")) Util.nap(1200);
+            x.getResponseHeaders().add("content-type", p.startsWith("/api") ? "application/json" : p.equals("/a.png") ? "image/png" : "text/html; charset=utf-8");
+            if (p.equals("/a.png")) { x.sendResponseHeaders(200, png.length); x.getResponseBody().write(png); x.close(); return; }
+            send(x, 200, p.equals("/api/me") ? "{\"password\":\"다른값\",\"memo\":\"" + pw + "\"}" : p.equals("/api/big") ? "가".repeat(330) + pw + "b".repeat(2000) : p.startsWith("/api") ? "{\"slow\":1}" : "<h1>x</h1>");
+        });
+        java.nio.file.Path out = java.nio.file.Files.createTempDirectory("har"); Cfg c = new Cfg(); c.out = out; c.target = "http://127.0.0.1:" + s.getAddress().getPort() + "/"; c.scope = List.of("127.0.0.1"); c.exemptRx = Util.rx("login|refresh"); Guard.active = c;
+        var a = new Cfg.Role(); a.name = "staff#21"; var b = new Cfg.Role(); b.name = "lead/22"; c.roles.addAll(List.of(a, b)); eq(Har.folder(c, "lead/22").getFileName().toString(), "lead_22"); eq(Har.folder(c, "..").getFileName().toString(), "_");
+        java.util.function.Supplier<Map<String, Model.HarCheck>> rows = () -> { Map<String, Model.HarCheck> m = new HashMap<>(); for (var r : Util.readJson(out.resolve("har-check.json"), new com.fasterxml.jackson.core.type.TypeReference<List<Model.HarCheck>>() {}, List.of())) m.put(r.role, r); return m; };
+        java.util.function.BiConsumer<Browser, Object[]> visit = (br, v) -> { // 역할, 화면에서 부를 코드
+            var k = Har.open(br, c, (Cfg.Role) v[0]); var w = Util.scopeGuard(k, c); w.role = (Cfg.Role) v[0]; var p = k.newPage(); p.navigate(c.target + "home"); p.evaluate((String) v[1]); Har.close(k);
+        };
+        int max = Har.maxBody; Har.maxBody = 1000; Har.begin(c, r -> true);
+        try (var z = new Util.Session(c)) {
+            visit.accept(z.browser, new Object[]{a, "async (pw) => { await fetch('/api/me?password=abc'); await fetch('/api/big'); await fetch('/a.png'); await fetch('/api/login', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'user=u1&pwd=zzz' }); fetch('/api/slow'); }"});
+            var har = Util.M.readTree(out.resolve("har/staff#21/1.har").toFile()).path("log").path("entries"); Map<String, com.fasterxml.jackson.databind.JsonNode> by = new HashMap<>(); har.forEach(e -> by.put(U.of(e.path("request").path("url").asText()).pathname, e));
+            java.util.function.Function<String, byte[]> body = u -> { try { return java.nio.file.Files.readAllBytes(out.resolve("har/staff#21").resolve(by.get(u).path("response").path("content").path("_file").asText())); } catch (Exception e) { throw new RuntimeException(e); } };
+            eq(rows.get().get("staff#21").harCount, 6); eq(rows.get().get("staff#21").eventCount, 6); eq(rows.get().get("staff#21").missing.size(), 0);
+            eq(new String(body.apply("/api/slow"), "UTF-8"), "{\"slow\":1}"); // 닫기 전에 늦은 응답까지 기다린다
+            eq(new String(body.apply("/api/me"), "UTF-8"), "{\"password\":\"" + Mask.tag(3) + "\",\"memo\":\"" + Mask.tag(13) + "\"}"); eq(by.get("/api/me").path("request").path("url").asText().endsWith("password=" + Mask.tag(3)), true); eq(by.get("/api/me").path("request").path("queryString").get(0).path("value").asText(), Mask.tag(3));
+            byte[] big = body.apply("/api/big"); eq(big.length, 1000); eq(new String(big, "UTF-8").startsWith("가".repeat(330) + "[가림"), true); // 잘린 자리에 걸친 비밀번호
+            var bc = by.get("/api/big").path("response").path("content"); eq(bc.path("_truncated").asBoolean(), true); eq(bc.path("size").asInt(), 990 + 13 + 2000); eq(by.get("/api/me").path("response").path("content").has("_truncated"), false);
+            byte[] im = body.apply("/a.png"); eq(im[0], png[0]); eq(im[4], png[4]); eq(im[im.length - 1], png[png.length - 1]); eq(im.length, 7 + Mask.tag(13).getBytes("UTF-8").length); // 그림의 나머지 바이트는 그대로
+            for (var q : by.get("/api/login").path("request").path("postData").path("params")) eq(q.path("value").asText(), q.path("name").asText().equals("pwd") ? Mask.tag(3) : "u1");
+            c.crawl.readOnly = true; visit.accept(z.browser, new Object[]{a, "() => fetch('/api/docs', { method: 'POST', body: '{}' }).catch(() => {})"}); c.crawl.readOnly = false; // 막은 요청도 양쪽에 센다
+            eq(java.nio.file.Files.exists(out.resolve("har/staff#21/2.har")), true); eq(rows.get().get("staff#21").harCount, 8); eq(rows.get().get("staff#21").eventCount, 8);
+            java.nio.file.Files.writeString(out.resolve("har/lead_22"), "x"); visit.accept(z.browser, new Object[]{b, "() => fetch('/api/x')"}); // 폴더를 만들 수 없어도 실행은 이어 간다
+            var bad = rows.get().get("lead/22"); eq(bad.harCount, 0); eq(bad.eventCount, 2); eq(bad.missing.size(), 2); eq(bad.missing.get(0).reason.startsWith("HAR를 저장하지 못함"), true); eq(bad.missing.get(1).url, c.target + "api/x");
+            Har.begin(c, r -> r.equals("staff#21")); eq(java.nio.file.Files.exists(out.resolve("har/staff#21")), false); visit.accept(z.browser, new Object[]{a, "() => 1"}); // 다시 돌린 역할만 새로 센다
+            eq(rows.get().get("staff#21").harCount, 1); eq(rows.get().get("lead/22").eventCount, 2);
+        }
+        try (var w = java.nio.file.Files.walk(out)) { for (var p : w.sorted(Comparator.reverseOrder()).toList()) { if (java.nio.file.Files.isRegularFile(p)) eq(new String(java.nio.file.Files.readAllBytes(p), java.nio.charset.StandardCharsets.ISO_8859_1).contains(pw), false); eq(p.toString().endsWith(".part"), false); java.nio.file.Files.delete(p); } }
+        Har.maxBody = max; Guard.active = null; s.stop(0);
+        System.out.println("ok 역할별 HAR 저장과 요청 수 비교");
+    }
+
+    /** 폼 제출: 직접 만든 드롭다운, 오류가 가리킨 칸만 고치기, 세 번까지, 이유 기록, 안전 모드 */
+    static void forms(boolean readOnly) throws Exception {
+        List<String> calls = Collections.synchronizedList(new ArrayList<>());
+        String js = "<script>const val = (f) => Object.fromEntries([...f.querySelectorAll('input')].map((e) => [e.name, e.value])); async function go(e, u, b) { e.preventDefault(); const f = e.target, r = await fetch(u, { method: 'POST', body: JSON.stringify({ ...val(f), ...b }) }), j = await r.json().catch(() => ({})); f.querySelector('.error-text').textContent = r.ok ? '' : j.message || ''; }</script>";
+        Map<String, String> pages = new HashMap<>();
+        // 역할 표시가 없는 드롭다운 하나, 버튼 목록 하나. 고르지 않으면 400
+        pages.put("/drop", js + "<form onsubmit=\"go(event, '/api/drop', { kind: k.textContent, city: c.textContent })\"><input name=title><div class=select-box><div id=k style='cursor:pointer' onclick=\"l.hidden = false\">선택하세요</div><ul id=l hidden><li onclick=\"k.textContent = '회의'; l.hidden = true\">회의</li><li onclick=\"k.textContent = '휴가'; l.hidden = true\">휴가</li></ul></div>"
+                + "<button type=button id=c aria-haspopup=listbox onclick=\"m.hidden = false\">도시</button><div id=m role=listbox hidden><div role=option onclick=\"c.textContent = '서울'; m.hidden = true\">서울</div></div><p class=error-text></p><button type=submit>등록</button></form>");
+        pages.put("/fix", js + "<form onsubmit=\"go(event, '/api/fix')\"><label>제목 <input name=title></label><label>연락처 <input name=contact></label><p class=error-text></p><button type=submit>저장</button></form>");
+        pages.put("/dup", js + "<form onsubmit=\"go(event, '/api/dup')\"><label>별명 <input name=nick></label><p class=error-text></p><button type=submit>저장</button></form>");
+        pages.put("/bad", js + "<form onsubmit=\"go(event, '/api/bad')\"><input name=title><p class=error-text></p><button type=submit>저장</button></form>");
+        pages.put("/off", "<form onsubmit='return false'><input name=title><button type=submit disabled>저장</button></form>");
+        pages.put("/none", "<form onsubmit='return false'><input name=title><button type=submit>저장</button></form>");
+        pages.put("/native", js + "<form onsubmit=\"go(event, '/api/native')\"><input name=title><input name=code pattern='[0-9]{6}' required><p class=error-text></p><button type=submit>저장</button></form>");
+        pages.put("/find", "<form action=/found><input name=q><button type=submit>검색</button></form>"); pages.put("/found", "<h1>결과</h1>");
+        pages.put("/pw", js + "<form onsubmit=\"go(event, '/api/pw')\"><input name=nick><input type=password name=secret><p class=error-text></p><button type=submit>저장</button></form>");
+        var s = srv(x -> {
+            String p = x.getRequestURI().getPath(), b = new String(x.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8); if (!x.getRequestMethod().equals("GET")) calls.add(p + " " + b);
+            x.getResponseHeaders().add("content-type", (p.startsWith("/api") ? "application/json" : "text/html") + "; charset=utf-8");
+            if (!p.startsWith("/api")) { send(x, pages.containsKey(p) ? 200 : 404, pages.getOrDefault(p, "x")); return; }
+            boolean fine = switch (p) { case "/api/drop" -> (b.contains("회의") || b.contains("휴가")) && b.contains("서울"); case "/api/fix" -> b.contains("010-1234-5678"); case "/api/native" -> true; default -> false; };
+            send(x, fine ? 201 : p.equals("/api/dup") ? 409 : p.equals("/api/bad") ? 500 : 400, fine ? "{}" : "{\"message\":\"" + Map.of("/api/fix", "연락처 형식이 아닙니다 (전화번호)", "/api/dup", "이미 있는 별명입니다", "/api/bad", "서버 오류").getOrDefault(p, "값을 확인하세요") + "\"}");
+        });
+        Cfg c = new Cfg(); c.target = "http://127.0.0.1:" + s.getAddress().getPort() + "/"; c.scope = List.of("127.0.0.1"); c.crawl.readOnly = readOnly; c.crawl.allowPasswordForms = true; c.crawl.dummyEmail = "apimapper@example.com"; c.crawl.dummyEmails = List.of("apimapper@example.com"); c.apiPrefix = "/api"; c.exemptRx = Util.rx("login|refresh"); Guard.active = c; Crawl.FORMS.clear();
+        var r = new Cfg.Role(); r.name = "staff"; r.username = "u1"; r.level = 1; c.roles.add(r); Map<String, Model.FormLog> got = new HashMap<>();
+        try (var b = new Util.Session(c)) {
+            Crawl k = new Crawl(c, r, new ArrayList<>()); k.context = b.browser.newContext(Util.ctxOpts()); var w = Util.scopeGuard(k.context, c); w.role = r; w.onBlocked = k::hold; w.onRedirect = k::holdRedirect;
+            k.stamp(); k.context.onRequestFinished(q -> { var z = q.response(); if (z != null && Crawl.apiLike(q, z, "/api")) { k.state.reqCount++; k.sink.add(k.exchange(q, z, Crawl.bodyText(z))); } });
+            k.page = k.context.newPage(); k.state.pwCurrent = "Test-pw-12345";
+            for (String u : List.of("/drop", "/fix", "/dup", "/bad", "/off", "/none", "/native", "/find", "/pw")) {
+                Util.open(k.page, c.target + u.substring(1)); k.state.page = u; Util.settle(k.page); k.fillAndSubmit(k.forms().first()); eq(Crawl.FORMS.size(), got.size() + 1); got.put(u, Crawl.FORMS.get(got.size()));
+            }
+        }
+        Map<String, String> end = new TreeMap<>(); got.forEach((u, f) -> end.put(u, f.result + " " + f.reason + " " + f.attempts.size()));
+        for (var f : got.values()) eq(f.reason != null, f.result.matches("FAILED|NOT_SENT")); // 실패한 폼마다 이유
+        if (readOnly) {
+            eq(end, new TreeMap<>(Map.of("/drop", "HELD null 1", "/fix", "HELD null 1", "/dup", "HELD null 1", "/bad", "HELD null 1", "/off", "NOT_SENT DISABLED 1", "/none", "NOT_SENT NO_REQUEST 1", "/native", "NOT_SENT NO_REQUEST 1", "/find", "SENT null 1", "/pw", "HELD null 1"))); eq(calls, List.of());
+        } else {
+            eq(end, new TreeMap<>(Map.of("/drop", "SENT null 1", "/fix", "SENT null 2", "/dup", "FAILED DUPLICATED 3", "/bad", "FAILED SERVER_ERROR 1", "/off", "NOT_SENT DISABLED 3", "/none", "NOT_SENT NO_REQUEST 3", "/native", "SENT null 2", "/find", "SENT null 1", "/pw", "FAILED VALIDATION 1")));
+            var fix = got.get("/fix").attempts; eq(fix.get(0).message, "연락처 형식이 아닙니다 (전화번호)"); eq(fix.get(0).status, 400); eq(fix.get(1).status, 201); eq(fix.get(1).message, ""); // 가리킨 칸만 바뀐다
+            eq(fix.get(0).values.get("title"), fix.get(1).values.get("title")); eq(fix.get(1).values.get("contact"), "010-1234-5678");
+            eq(got.get("/dup").attempts.stream().map(a -> a.values.get("nick")).distinct().count(), 3L); eq(got.get("/fix").form, "저장"); eq(calls.size(), 1 + 2 + 3 + 1 + 1 + 1);
+        }
+        Crawl z = new Crawl(c, r, new ArrayList<>()); // 메시지에 맞춘 값
+        eq(z.fixed("text", "input", "contact", "이메일 형식이 아닙니다", "x", null, null, 0), "apimapper@example.com"); eq(z.fixed("text", "input", "age", "18 이상이어야 합니다", "1", null, null, 0), "18");
+        eq(z.fixed("text", "input", "title", "20자 이상 입력하세요", "x", null, null, 0).length() >= 20, true); eq(z.fixed("text", "input", "code", "숫자만 입력하세요", "x", "\\d{4}", null, 0), "1234"); eq(z.fixed("text", "input", "phone", "하이픈 없이 입력하세요", "010-1234-5678", null, null, 0), "01012345678");
+        eq(got.get("/pw").attempts.get(0).values.get("secret"), Mask.tag(13));
+        Guard.active = null; Crawl.FORMS.clear(); s.stop(0);
+        System.out.println("ok 폼 제출과 이유 기록 (" + (readOnly ? "안전 모드" : "전체 실행 모드") + ")");
     }
 
     /** 여러 방법으로 요청을 보내 보고 서버에 닿은 것과 막은 기록을 본다 (T40) */
@@ -410,8 +560,10 @@ public class SelfTest {
         guard();
         mask();
         stack(); site();
-        access(); shots();
-        replay(); safe(true); safe(false); screens("/login"); screens("/signin");
+        docs(); access(); shots();
+        replay(); safe(true); safe(false); forms(true); forms(false); har(); screens("/login"); screens("/signin");
+
+        OwnersTest.run();
 
         AtomicInteger hits = new AtomicInteger();
         var out = srv(x -> { hits.incrementAndGet(); send(x, 200, "outside"); });

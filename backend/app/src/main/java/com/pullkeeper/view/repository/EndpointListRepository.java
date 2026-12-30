@@ -3,6 +3,7 @@ package com.pullkeeper.view.repository;
 import com.pullkeeper.view.entity.CollectSource;
 import com.pullkeeper.view.entity.Endpoint;
 import com.pullkeeper.view.entity.EndpointRoleAccess;
+import com.pullkeeper.view.entity.Exchange;
 import com.pullkeeper.view.entity.ParamLocation;
 import java.util.List;
 import org.springframework.data.jpa.repository.Query;
@@ -62,4 +63,7 @@ public interface EndpointListRepository extends Repository<Endpoint, Long> {
 			group by x.endpointId
 			""")
 	List<ExchangeCount> countExchanges(Long runId);
+
+	@Query("select x from Exchange x join Endpoint e on e.id = x.endpointId where e.crawlRunId = :runId")
+	List<Exchange> findExchanges(Long runId);
 }

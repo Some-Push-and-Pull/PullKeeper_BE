@@ -24,13 +24,16 @@ class Crawl {
     static final class State {
         String page, action = "load"; final List<Write> writes = new ArrayList<>();
         int retries, reqCount, pageWrites, held, heldDelete;
-        boolean hold, holdDanger, dryRun, allowDanger, inDialog, sawDisabled, needReset, filesStaged;
+        boolean hold, holdDanger, dryRun, allowDanger, inDialog, sawDisabled, offButton, needReset, filesStaged;
+        /** 제출한 뒤 화면이 넘어간 요청, 응답 없이 끊긴 요청 */ Request nav, lost;
         String pwCurrent = "", pwNext = ""; Runnable onPasswordChanged; final Set<String> pwPages = new LinkedHashSet<>();
     }
 
     final Cfg cfg; final Cfg.Role role; final List<Exchange> sink; final State state = new State();
     BrowserContext context; Page page;
     static final java.util.concurrent.atomic.AtomicInteger BLOCKED = new java.util.concurrent.atomic.AtomicInteger();
+    /** 제출한 폼과 결과 (3.3.6). forms.json 으로 저장 */
+    static final List<FormLog> FORMS = Collections.synchronizedList(new ArrayList<>());
 
     Crawl(Cfg cfg, Cfg.Role role, List<Exchange> sink) { this.cfg = cfg; this.role = role; this.sink = sink; }
 
@@ -182,8 +185,10 @@ class Crawl {
         return switch (type) {
             case "email" -> cfg.crawl.dummyEmail; case "number" -> variant == 2 ? "100" : String.valueOf(3 + idx); case "tel" -> "010-1234-5678"; case "url" -> "https://example.com/apimapper";
             case "date" -> "2027-01-" + day; case "datetime-local" -> "2027-01-15T" + hour + ":00"; case "time" -> hour + ":00"; case "month" -> "2027-01"; case "search" -> "apimapper";
-            default -> area ? "apimapper 자동 입력 본문입니다. 재시도 값으로 충분히 길게 작성합니다." : "apimapper 테스트 항목 " + (idx + 1); };
+            default -> area ? "apimapper 자동 입력 본문입니다. 재시도 값으로 충분히 길게 작성합니다." + (variant == 2 ? " " + unique() : "") : variant == 2 ? unique() + idx : "apimapper 테스트 항목 " + (idx + 1); };
     }
+    /** 전에 쓴 적 없는 값. 중복이라고 거절한 칸에 넣는다 */
+    static String unique() { return "apimapper" + Long.toString(System.currentTimeMillis(), 36); }
     /** 입력칸이 스스로 밝힌 제약(min, max, maxlength)과 뜻(카드 번호, 자릿수 코드)에 맞춘다 */
     static String fit(Locator el, String type, String hint, String value) {
         Map<?, ?> c = or(() -> (Map<?, ?>) el.evaluate(js("fitValue")), Map.of());
@@ -204,22 +209,51 @@ class Crawl {
         ok(() -> page.evaluate(js("formLocator"), List.of(cfg.SUBMIT.pattern(), "i")));
         return page.locator("form:visible, [data-am-vform]:visible");
     }
-    /** ARIA 콤보박스(커스텀 선택 상자): 눌러서 목록을 열고 옵션 하나를 고른다 */
+    /** 태그나 역할로 알 수 없는 드롭다운: 이름이 select, dropdown 류이고, 누를 수 있고, 고르라는 말이나 펼침 표시가 있는 것 */
+    private static final String DROPS = """
+        (root) => { const vis = (e) => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden', out = [];
+          for (const e of root.querySelectorAll('div, span, button')) {
+            if (e.hasAttribute('data-am-dd')) { out.push(e); continue; }
+            if (!vis(e) || e.closest('header, nav, aside, [role=listbox], [role=menu], [role=combobox], [data-am-dd]') || e.matches('[type=submit], [aria-haspopup=listbox]') || e.querySelector('input:not([type=hidden]), textarea, select, [role=combobox], [aria-haspopup=listbox]')) continue;
+            const t = (e.innerText || '').trim(), up = [e, e.parentElement].filter((x) => x && root.contains(x)).map((x) => String(x.className?.baseVal ?? x.className ?? '')).join(' ');
+            if (t.length > 40 || t.includes('\\n') || !/select|dropdown|combo|picker/i.test(up) || !(e.tagName === 'BUTTON' || e.tabIndex >= 0 || getComputedStyle(e).cursor === 'pointer')) continue;
+            if (/선택|고르|골라|select|choose|pick/i.test(t) || e.hasAttribute('aria-expanded')) { e.setAttribute('data-am-dd', '1'); out.push(e); }
+          }
+          return out.length; }""";
+    /** 누르기 전에 보이던 것을 기억해 두고, 누른 뒤 새로 나타난 선택지에 표시한다 */
+    private static final String SEEN = "() => { window.__amSeen = new WeakSet([...document.querySelectorAll('body *')].filter((e) => e.getClientRects().length)); }";
+    private static final String OPTIONS = """
+        () => { document.querySelectorAll('[data-am-opt]').forEach((e) => e.removeAttribute('data-am-opt'));
+          const fresh = (e) => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden' && !window.__amSeen?.has(e) && (e.innerText || '').trim() && e.getAttribute('aria-disabled') !== 'true' && !e.disabled;
+          for (const q of ['[role=option]', 'li', '[class*=option i]', '[class*=item i]', '[role=menuitem], button, div, span']) {
+            const l = [...document.querySelectorAll(q)].filter((e) => fresh(e) && !e.querySelector(q) && (q !== '[role=menuitem], button, div, span' || getComputedStyle(e).cursor === 'pointer') && !/^(-+|(항목을 |값을 )?선택(하세요|해 ?주세요)?\\.{0,3}|select( an option| one)?\\.{0,3})$/i.test(e.innerText.trim()));
+            if (l.length) { l.forEach((e) => e.setAttribute('data-am-opt', '1')); return l.length; }
+          }
+          return 0; }""";
+    /** 직접 만든 드롭다운: 눌러서 목록을 열고 선택지 하나를 고른다. 목록이 안 나오는 입력 겸용 칸에는 글자를 넣는다 */
     static int fillCombos(Locator scope, Page pg, int variant) {
-        Locator cs = scope.locator("[role=combobox]:visible:not(input):not(select)");
-        int n = Math.min(cnt(cs), 6);
+        ok(() -> scope.first().evaluate(DROPS));
+        Locator cs = scope.locator("[role=combobox]:visible:not(select), [aria-haspopup=listbox]:visible:not([role=combobox]):not(select), [data-am-dd]:visible");
+        int n = Math.min(cnt(cs), 6), used = 0;
         for (int i = 0; i < n; i++) {
             Locator cb = cs.nth(i);
             try {
-                if ("true".equals(cb.getAttribute("aria-disabled"))) continue;
-                cb.click(co(1500)); sleep(pg, 400);
+                if ("true".equals(cb.getAttribute("aria-disabled")) || cb.isDisabled()) continue;
+                boolean input = (Boolean) cb.evaluate("(e) => e.tagName === 'INPUT'");
+                if (input && (has(EMAIL_HINT, or(() -> (String) cb.evaluate(js("hint")), "")) || variant == 0 && !cb.inputValue().isEmpty())) continue;
+                used++;
+                if (input) cb.fill("", fo(1500));
+                pg.evaluate(SEEN); cb.click(co(1500)); sleep(pg, 400);
                 Locator os = pg.locator("[role=listbox]:visible [role=option]:visible:not([aria-disabled=true])");
+                if (cnt(os) == 0) { pg.evaluate(OPTIONS); os = pg.locator("[data-am-opt]:visible"); }
                 int on = cnt(os);
-                if (on > 0) os.nth(variant > 0 ? on - 1 : 0).click(co(1500)); else ok(() -> pg.keyboard().press("Escape"));
+                if (on > 0) os.nth(variant == 0 ? 0 : variant == 1 ? on - 1 : on / 2).click(co(1500));
+                else if (input) cb.fill("apimapper-test", fo(1500));
+                else ok(() -> pg.keyboard().press("Escape"));
                 sleep(pg, 250);
             } catch (RuntimeException e) { ok(() -> pg.keyboard().press("Escape")); }
         }
-        return n;
+        return used;
     }
     static Locator.FillOptions fo(double t) { return new Locator.FillOptions().setTimeout(t); }
     static final Pattern EMAIL_HINT = Pattern.compile("e-?mail|이메일|받는 ?사람|수신자|초대"), FIND_HINT = Pattern.compile("찾기|검색|search|filter|find"), EDIT_HINT = Pattern.compile("제목|title|이름|name|설명|desc|본문|내용|comment|댓글");
@@ -237,7 +271,7 @@ class Crawl {
                 String tag = (String) el.evaluate("(e) => (e.isContentEditable && !/^(INPUT|TEXTAREA)$/.test(e.tagName) ? 'editable' : e.tagName.toLowerCase())");
                 String t0 = el.getAttribute("type"), type = t0 == null || t0.isEmpty() ? "text" : t0.toLowerCase(Locale.ROOT);
                 if (el.isDisabled() || el.getAttribute("readonly") != null) continue;
-                if (tag.equals("select")) { int on = el.locator("option").count(); if (on > 1) el.selectOption(new SelectOption().setIndex(variant > 0 ? on - 1 : 1)); continue; }
+                if (tag.equals("select")) { int on = el.locator("option").count(); if (on > 1) el.selectOption(new SelectOption().setIndex(variant == 0 ? 1 : variant == 1 ? on - 1 : Math.max(1, on / 2))); continue; }
                 if (Set.of("hidden", "submit", "button", "reset", "image", "file").contains(type)) continue;
                 if (type.equals("checkbox")) { if (variant > 0 || el.getAttribute("required") != null) el.check(ck); continue; }
                 if (type.equals("radio")) { // 그룹마다 한 번. 재시도에서는 지금 선택 안 된 값을 고른다
@@ -257,6 +291,7 @@ class Crawl {
                     el.fill(v, fo(1500)); ok(() -> el.press("Enter")); sleep(page, 1200);
                     continue;
                 }
+                if ("combobox".equals(el.getAttribute("role"))) continue; // 목록에서 고르는 칸은 fillCombos 가 채운다
                 if (choices && (type.equals("search") || has(FIND_HINT, hint))) continue;
                 String cur = el.inputValue();
                 if (variant == 0 && !cur.isEmpty()) { // 수정 폼은 그대로 두면 '변경 없음'이 되므로 뒤에 표시를 붙여 실제로 바꾼다
@@ -267,6 +302,51 @@ class Crawl {
             } catch (RuntimeException e) { /* 입력 불가 요소는 넘어간다 */ }
         }
         return n + fillCombos(scope, page, variant);
+    }
+    /** 오류가 가리킨 칸(data-am-err)만 메시지에 맞는 값으로 바꾼다 */
+    private void fixInputs(Locator scope) {
+        Locator bad = scope.locator("[data-am-err]"); int n = Math.min(cnt(bad), 25); boolean drop = false; Set<String> radios = new HashSet<>();
+        var ck = new Locator.CheckOptions().setTimeout(1000);
+        for (int i = 0; i < n; i++) {
+            Locator el = bad.nth(i); int k = i;
+            try {
+                String tag = (String) el.evaluate("(e) => (e.isContentEditable && !/^(INPUT|TEXTAREA)$/.test(e.tagName) ? 'editable' : e.tagName.toLowerCase())"), msg = el.getAttribute("data-am-err");
+                if (tag.equals("select")) { int on = el.locator("option").count(); if (on > 1) el.selectOption(new SelectOption().setIndex(on - 1)); continue; }
+                if (tag.equals("editable")) { el.fill(dummy("text", "textarea", 1, k), fo(1500)); continue; }
+                if ("combobox".equals(el.getAttribute("role")) || !tag.matches("input|textarea")) { drop = true; continue; }
+                String t0 = el.getAttribute("type"), type = t0 == null || t0.isEmpty() ? "text" : t0.toLowerCase(Locale.ROOT);
+                if (type.matches("file|password") || el.isDisabled() || el.getAttribute("readonly") != null) continue;
+                if (type.equals("checkbox")) { el.check(ck); continue; }
+                if (type.equals("radio")) { if (!el.isChecked() && radios.add(String.valueOf(el.getAttribute("name")))) el.check(ck); continue; }
+                String hint = or(() -> (String) el.evaluate(js("hint")), ""), pattern = el.getAttribute("pattern"), min = el.getAttribute("minlength");
+                el.fill(fit(el, type, hint, fixed(type, tag, hint, msg, el.inputValue(), pattern, min, k)), fo(1500));
+            } catch (RuntimeException e) { /* 입력 불가 요소는 넘어간다 */ }
+        }
+        if (drop) fillCombos(scope, page, 1);
+    }
+    static final Pattern DUP = rx("중복|이미|사용 ?중|already|exists?\\b|duplicate|taken|in use");
+    private static final Pattern LEAST = rx("(\\d+)\\s*(?:자|글자|자리|문자)?\\s*(?:이상|부터|~|-)|(?:at least|minimum(?: of)?|min\\.?|between|greater than or equal to)\\s*(\\d+)"), CHARS = rx("\\d\\s*(?:자|글자|문자)|char|length|길이");
+    /** 오류 메시지와 칸의 뜻에 맞는 값 */
+    String fixed(String type, String tag, String hint, String msg, String cur, String pattern, String minlength, int idx) {
+        String all = hint + " " + low(msg), domain = cfg.crawl.dummyEmail.contains("@") ? cfg.crawl.dummyEmail.split("@")[1] : "example.com";
+        boolean mail = type.equals("email") || has(rx("e-?mail|이메일"), all);
+        if (has(DUP, msg)) return mail ? unique() + "@" + domain : type.equals("number") ? String.valueOf(System.currentTimeMillis() % 100000) : type.equals("text") ? unique() : dummy(type, tag, 2, idx);
+        if (mail) return cur.equals(cfg.crawl.dummyEmail) ? unique() + "@" + domain : cfg.crawl.dummyEmail;
+        if (pattern != null) for (String v : List.of("apimapper1", "APIMAPPER1", "apimapper", "APIMAPPER", "12345678", "123456", "1234", "123", "1", "010-1234-5678", "01012345678", "2027-01-15", "10:00", "A1234567", "가나다", "https://example.com", "홍길동", "12가3456", "123-45-67890"))
+            if (!v.equals(cur) && or(() -> v.matches(pattern), false)) return v;
+        var m = LEAST.matcher(low(msg)); int least = m.find() ? Integer.parseInt(cut(m.group(1) != null ? m.group(1) : m.group(2), 6)) : 0;
+        if (minlength != null && minlength.matches("\\d{1,4}")) least = Math.max(least, Integer.parseInt(minlength));
+        if (type.equals("number") || least > 0 && !has(CHARS, msg) && minlength == null && cur.matches("-?\\d+")) return least > 0 ? String.valueOf(least) : dummy("number", tag, 1, idx);
+        if (type.equals("text")) {
+            if (has(rx("전화|휴대|연락처|phone|mobile|\\btel\\b"), all)) return has(rx("숫자만|하이픈 ?없이|- ?없이|digits? only|10.?digit"), all) || cur.matches("[\\d-]*-[\\d-]*") ? "01012345678" : "010-1234-5678";
+            if (has(rx("url|https?:|링크|사이트 ?주소"), all)) return "https://example.com/apimapper";
+            if (has(rx("날짜|yyyy|\\bdate\\b"), all)) return "2027-01-15";
+            if (has(rx("숫자|numeric|digits?\\b|integer|\\bnumber\\b"), all)) return least > 1 && least < 30 ? "1234567890".repeat(3).substring(0, least) : "12345678";
+            if (has(rx("영문|영어|alphanumeric|특수 ?문자|공백"), low(msg))) return "apimapper1";
+        }
+        String v = dummy(type, tag, 1, idx);
+        while (v.length() < Math.min(least, 2000)) v += " " + v;
+        return v;
     }
     /** 숨은 파일 입력칸까지 찾아 샘플 파일을 넣는다 */
     int fillFiles(Locator scope) {
@@ -284,6 +364,7 @@ class Crawl {
         return n;
     }
     private boolean clickSubmit(Locator scope, int n, Locator inputs) {
+        state.offButton = false;
         Locator bs = scope.locator("button:visible, input[type=submit]:visible");
         for (int i = bs.count() - 1; i >= 0; i--) {
             Locator b = bs.nth(i);
@@ -293,15 +374,15 @@ class Crawl {
             String type = or(() -> b.getAttribute("type"), "");
             if (!state.allowDanger && (denied(text) || hardDenied(text) && !cfg.crawl.allowPasswordForms)) continue;
             if (type.equals("submit") || has(cfg.SUBMIT, text) || !has(cfg.CANCEL, text) && !or(() -> b.getAttribute("data-am-off"), "").isEmpty() || state.allowDanger && (danger(text) || consume(text))) {
-                if (or(b::isDisabled, false)) { state.sawDisabled = true; continue; } // 꺼진 버튼은 표시만 하고 재시도에서 다른 값으로 채운다
+                if (or(b::isDisabled, false)) { state.sawDisabled = true; state.action = "submit:" + (text.isEmpty() ? type : text); continue; } // 꺼진 버튼은 표시만 하고 재시도에서 다른 값으로 채운다
                 state.action = "submit:" + (text.isEmpty() ? type : text);
                 ok(() -> b.click(co(2000)));
                 settle(page);
                 return true;
             }
         }
-        if (n == 0) return false;
-        if (state.sawDisabled) { state.sawDisabled = false; return true; }
+        if (n == 0) return state.offButton = state.sawDisabled;
+        if (state.sawDisabled) { state.sawDisabled = false; return state.offButton = true; }
         state.action = "submit:enter";
         ok(() -> inputs.nth(n - 1).press("Enter"));
         settle(page);
@@ -335,23 +416,63 @@ class Crawl {
             if (cnt(scope.locator("input[type=checkbox]:checked")) == 0 && cnt(cb) > 0) ok(() -> cb.check(new Locator.CheckOptions().setTimeout(1000)));
         }
         Locator inputs = scope.locator("input:visible, textarea:visible, select:visible");
-        int mark = state.writes.size(), rq0 = state.reqCount;
-        String pwBefore = state.pwNext;
-        boolean sent = clickSubmit(scope, n, inputs);
-        List<Write> ws = new ArrayList<>(state.writes.subList(mark, state.writes.size()));
-        if (hasPw && ws.stream().anyMatch(w -> w.status < 300) && Objects.equals(state.pwNext, pwBefore) && state.onPasswordChanged != null) state.onPasswordChanged.run();
-        // 4xx(검증 실패)로 끝났거나 아무 요청도 안 나갔으면 다른 값으로 한 번 더
-        boolean failed = ws.stream().anyMatch(w -> w.status >= 400 && w.status < 500 && w.status != 401 && w.status != 403);
-        boolean silent = sent && state.reqCount == rq0 && cnt(scope) > 0;
-        if ((failed || silent) && !hasPw && cnt(scope) > 0) {
-            state.retries++;
-            fillInputs(scope, 1);
-            String tag = state.action; int rq = state.reqCount;
-            clickSubmit(scope, n, inputs);
-            if (state.reqCount == rq && cnt(scope.locator("input[type=number]:visible")) > 0) { fillInputs(scope, 2); clickSubmit(scope, n, inputs); }
-            state.action = tag + " (재시도)";
+        FormLog log = new FormLog(); log.role = role.name; log.page = state.page;
+        int mark = state.writes.size(), tries = hasPw || cfg.crawl.readOnly ? 1 : 3; String pwBefore = state.pwNext; boolean sent = false;
+        Object base = read(scope, List.of(), "").getOrDefault("seen", List.of());
+        // 처음 한 번에 더해 두 번까지. 두 번째는 오류가 가리킨 칸만, 세 번째는 모든 칸을 바꾼다
+        for (int t = 0; t < tries; t++) {
+            if (t > 0) {
+                state.retries++;
+                if (t == 1 && cnt(scope.locator("[data-am-err]")) > 0) fixInputs(scope); else fillInputs(scope, t);
+            }
+            FormTry one = new FormTry(); int from = sink.size();
+            one.values = values(read(scope, base, ""));
+            state.nav = state.lost = null; state.sawDisabled = false;
+            boolean pressed = clickSubmit(scope, n, inputs);
+            if (t == 0) sent = pressed;
+            for (int k = 0; k < 50 && !NETS.get(page.context()).open.isEmpty(); k++) sleep(page, 100); // 느린 서버의 응답까지 본다
+            if (log.form == null) log.form = state.action.replaceFirst("^submit:", "");
+            Exchange x = answer(from); boolean gone = false;
+            if (x != null) { one.method = x.method; one.url = x.url; one.status = x.status; }
+            else if (state.nav != null) { Request r = state.nav; one.method = r.method(); one.url = r.url(); one.status = or(() -> r.response().status(), 0); gone = true; }
+            else if (state.lost != null) { one.method = state.lost.method(); one.url = state.lost.url(); }
+            log.attempts.add(one); log.reason = null;
+            boolean held = x != null && x.isHeld(), none = one.method == null, bad = one.status >= 400 && one.status < 500 && one.status != 401 && one.status != 403;
+            if (held) log.result = "HELD";
+            else if (!none && !bad && one.status > 0 && one.status < 500) log.result = "SENT";
+            String body = x == null || !bad && one.status < 500 ? "" : cut(x.resBody, 2000);
+            if (log.result == null && !gone && cnt(scope) > 0 || "SENT".equals(log.result) && x != null && "document".equals(x.resourceType) && one.status == 200 && cnt(scope) > 0) one.message = String.valueOf(read(scope, base, body).getOrDefault("message", ""));
+            if (one.message.isEmpty() && !body.isEmpty()) one.message = said(body);
+            one.message = cut(Mask.content(one.message), 300);
+            if (log.result != null) break;
+            log.reason = none ? state.offButton ? "DISABLED" : "NO_REQUEST" : bad ? has(DUP, one.message) || one.status == 409 ? "DUPLICATED" : "VALIDATION" : "SERVER_ERROR";
+            if (!none && !bad || cnt(scope) == 0) break;
         }
+        if (log.result == null) log.result = log.reason.matches("DISABLED|NO_REQUEST") ? "NOT_SENT" : "FAILED";
+        FORMS.add(log);
+        if (hasPw && state.writes.stream().skip(mark).anyMatch(w -> w.status < 300) && Objects.equals(state.pwNext, pwBefore) && state.onPasswordChanged != null) state.onPasswordChanged.run();
+        if (log.attempts.size() > 1) state.action = "submit:" + log.form + " (재시도)";
         return sent;
+    }
+    @SuppressWarnings("unchecked") private Map<String, Object> read(Locator scope, Object base, String server) { return or(() -> (Map<String, Object>) scope.first().evaluate(js("formErrors"), Map.of("base", base, "server", server)), Map.of()); }
+    private static Map<String, String> values(Map<?, ?> got) {
+        Map<String, String> out = new LinkedHashMap<>();
+        for (Object o : got.get("values") instanceof List<?> l ? l : List.of()) { List<?> v = (List<?>) o; String t = String.valueOf(v.get(2)); out.merge(cut(String.valueOf(v.get(0)), 60), "password".equals(v.get(1)) ? Mask.tag(t.length()) : Mask.content(t), (a, b) -> a + ", " + b); }
+        return out;
+    }
+    /** 제출로 나간 요청: 저장 요청을 먼저, 그중 막은 것과 실패한 것을 먼저 본다. 토큰 갱신은 뺀다 */
+    private Exchange answer(int from) {
+        List<Exchange> l = sink.subList(Math.min(from, sink.size()), sink.size()).stream().filter(x -> x.action != null && x.action.startsWith("submit:") && !isPolling(x.url) && (READ.contains(x.method) || !has(cfg.exemptRx, or(() -> U.of(x.url).pathname, "")))).toList();
+        List<Exchange> w = l.stream().filter(x -> !READ.contains(x.method)).toList(); if (!w.isEmpty()) l = w;
+        for (Exchange x : l) if (x.isHeld()) return x;
+        for (Exchange x : l) if (x.status >= 400) return x;
+        return l.isEmpty() ? null : l.get(l.size() - 1);
+    }
+    /** 응답에 든 오류 메시지. 화면에 아무것도 안 뜰 때 쓴다 */
+    private static String said(String body) {
+        var m = Pattern.compile("\"(?:message|error|detail|title|msg|reason)\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.){1,300})\"").matcher(body);
+        if (m.find()) try { return M.readValue("\"" + m.group(1) + "\"", String.class); } catch (java.io.IOException e) { return m.group(1); }
+        return body.length() <= 300 && !body.contains("<") && !body.startsWith("{") ? body.trim() : "";
     }
 
     // ---------- 요청 기록 ----------
@@ -365,7 +486,10 @@ class Crawl {
     }
     /** 어느 화면의 어느 버튼에서 나온 요청인지는 '나가는 순간'의 동작으로 적는다 */
     final Map<Request, String[]> stamps = new WeakHashMap<>();
-    void stamp() { context.onRequest(r -> stamps.put(r, now(r))); }
+    void stamp() {
+        context.onRequest(r -> { stamps.put(r, now(r)); if (r.resourceType().equals("document") && READ.contains(r.method()) && Guard.apiScope(r.url(), cfg) && or(() -> r.isNavigationRequest() && r.redirectedFrom() == null, false)) state.nav = r; });
+        context.onRequestFailed(r -> { if (r.resourceType().matches("xhr|fetch|document") && Guard.apiScope(r.url(), cfg) && !isAsset(r.url()) && !isPolling(r.url())) state.lost = r; });
+    }
     /** 진입 판정 중에는 열려던 화면이 아니라 지금 보이는 화면으로 적는다. 다른 화면으로 넘어가면 그 화면이 부른 요청이라서다 */
     private String[] now() { return new String[]{judging && isHttp(page.url()) ? pageKey(page.url()) : state.page, state.action, String.valueOf(System.currentTimeMillis())}; }
     /** 로그인 단추를 눌러 나간 요청은 로그인 화면의 login 으로 적는다 */
@@ -381,6 +505,7 @@ class Crawl {
         x.reqHeaders = new LinkedHashMap<>(or(req::allHeaders, req.headers())); x.postData = bodyOf(req); x.ts = System.currentTimeMillis();
         if (res != null) {
             x.status = res.status(); x.resHeaders = new LinkedHashMap<>(or(res::allHeaders, res.headers())); x.resBody = truncate(body, MAX_BODY);
+            var t = or(req::timing, null); if (t != null && t.startTime > 0 && t.responseEnd > 0) { x.sent = (long) t.startTime; x.done = (long) (t.startTime + t.responseEnd); }
             x.timeMs = took(req, st[2]); x.resSizeBytes = size(req, res); x.resTruncated = body != null && body.length() > MAX_BODY;
             String os = res.headers().get("x-apimapper-status"); if (os != null && os.matches("[1-9]\\d*")) x.status = Integer.parseInt(os);
         }
@@ -503,7 +628,7 @@ class Crawl {
     /** 브라우저를 준비하고 로그인한다. 실패하면 sum.reason 에 이유가 남는다 */
     private boolean begin(Browser browser) {
         t0 = System.currentTimeMillis();
-        context = browser.newContext(ctxOpts());
+        context = Har.open(browser, cfg, role);
         Guard.Who who = scopeGuard(context, cfg); who.role = role; who.onBlocked = this::hold; who.onRedirect = this::holdRedirect;
         context.setDefaultTimeout(5000);
         Auth.Store as = new Auth.Store(); Auth.sniff(context, as, cfg);
@@ -531,7 +656,7 @@ class Crawl {
         });
         page.onDialog(d -> ok(state.dryRun ? d::accept : d::dismiss)); // confirm() 은 기본 취소, 요청이 보류되는 모의 실행 중에만 수락
         sum.role = role.name;
-        if (!auth.ok()) { ok(context::close); sum.reason = auth.reason(); return false; }
+        if (!auth.ok()) { Har.close(context); sum.reason = auth.reason(); return false; }
         page.onResponse(r -> { if (or(() -> r.request().isNavigationRequest() && r.frame() == page.mainFrame(), false)) lastNav = r; });
         loginKeys = auth.anonymous() ? null : authKeys();
         return true;
@@ -543,7 +668,7 @@ class Crawl {
         queue.add(page.url()); queue.add(cfg.target);
         seedQueue.addAll(seeds);
         deferConsume = !role.disposable && !cfg.crawl.consumeKeywords.isEmpty();
-        blankScreen(); sum.blank = blank;
+        blankScreen(); sum.blank = blank; readied.clear(); // 여기서 연 첫 화면은 찍은 것이 아니다
         shellDoc = or(() -> squash(context.request().get(cfg.target).text()), null);
 
         while ((!queue.isEmpty() || !seedQueue.isEmpty() || refill()) && !outOfBudget()) {
@@ -567,7 +692,7 @@ class Crawl {
         sum.revisits = revisitTotal; sum.held = state.held; sum.writes = state.writes.size(); sum.writeFails = (int) state.writes.stream().filter(w -> w.status >= 400).count();
         sum.seconds = (int) Math.round((System.currentTimeMillis() - t0) / 1000.0);
         log("[crawl:" + role.name + "] 완료: pages=" + visited.size() + ", actions=" + actions + ", api calls=" + count + ", " + sum.seconds + "s");
-        ok(context::close);
+        Har.close(context);
         return sum;
     }
 
@@ -607,6 +732,8 @@ class Crawl {
     }
     /** 화면을 연 뒤 찍을 때까지 기다리는 시간의 상한 */
     static final int READY_MS = 10000;
+    /** 찍기 직전에 아래쪽 그림을 기다리는 시간의 상한 */
+    private static final int LAZY_MS = 3000;
     private final Set<String> readied = new HashSet<>();
     /** 화면이 뜨기를 기다린다. 아직 찍지 않은 화면이면 다 뜰 때까지 더 기다린다. 그 뒤에 도착 주소를 읽어야 늦게 넘어가는 화면도 맞게 적는다 */
     private void ready() {
@@ -641,7 +768,7 @@ class Crawl {
                 Object ss = or(() -> again.page().evaluate("() => ({ ...sessionStorage })"), Map.of()); // 탭마다 따로인 저장소는 옮겨 준다
                 ok(() -> again.page().close());
                 ok(() -> page.evaluate("(o) => { for (const [k, v] of Object.entries(o)) sessionStorage.setItem(k, v); }", ss));
-                load(url, 30000); ready(); dismissGreeting();
+                readied.clear(); load(url, 30000); ready(); dismissGreeting(); // 앞에서 기다린 것은 로그인 화면이다
             }
         }
     }
@@ -799,7 +926,7 @@ class Crawl {
         sum.screens = screens; sum.notFound = new ArrayList<>(notFound); sum.pagesVisited = new ArrayList<>(visited);
         sink.forEach(x -> x.forced = true);
         log("[crawl:" + role.name + "] 안 열어 본 화면 " + rest.size() + "개 판정, 주소 " + n + "개를 엶");
-        ok(context::close);
+        Har.close(context);
     }
     /** 역할마다 남은 화면을 여는 데 쓰는 시간 상한 */
     static final int REST_MINUTES = 5;
@@ -943,8 +1070,10 @@ class Crawl {
             try { Files.createDirectories(dir); } catch (Exception e) { throw new RuntimeException(e); }
             String name = fileFor(dir, key, base.isEmpty() ? "root" : base);
             Path png = dir.resolve(name + ".png"), thumb = dir.resolve(thumbOf(name + ".png"));
+            // 화면을 내려야 불러오는 그림을 바로 불러오게 한다. 직접 내리면 끝없이 늘어나는 목록이 있다
+            if (or(() -> ((Number) page.evaluate("() => { const l = [...document.images].filter((i) => i.loading === 'lazy'); l.forEach((i) => { i.loading = 'eager'; }); return l.length; }")).intValue(), 0) > 0) still(page, LAZY_MS);
             int h = or(() -> ((Number) page.evaluate("() => Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0)")).intValue(), VIEW_H);
-            page.screenshot(new Page.ScreenshotOptions().setPath(png).setType(ScreenshotType.PNG).setFullPage(true).setClip(0, 0, VIEW_W, Math.max(VIEW_H, Math.min(h, MAX_SHOT))));
+            page.screenshot(new Page.ScreenshotOptions().setPath(png).setType(ScreenshotType.PNG).setAnimations(ScreenshotAnimations.DISABLED).setFullPage(true).setClip(0, 0, VIEW_W, Math.max(VIEW_H, Math.min(h, MAX_SHOT))));
             screens.put(key, "screens/" + role + "/" + png.getFileName());
             try { Files.deleteIfExists(thumb); shrink(png, thumb); } // 다시 찍을 때 앞의 작은 사진이 남지 않게 먼저 지운다
             catch (Exception | LinkageError e) { log("[crawl:" + role + "] 작은 사진을 만들지 못해 원본만 남김: " + key + " (" + e + ")"); }
