@@ -160,14 +160,23 @@ public class SelfTest {
         var s = srv(x -> { String p = x.getRequestURI().getPath(); calls.add(x.getRequestMethod() + " " + p); boolean d = p.equals("/api/v3/api-docs"); boolean act = p.equals("/actuator"); x.getResponseHeaders().add("content-type", d || act ? "application/json" : "text/html"); send(x, 200, d ? doc : act ? "{\"_links\":{}}" : p.equals("/swagger-ui/index.html") ? "<title>Swagger UI</title>" : "<div id=\"root\"></div>"); });
         c.target = "http://127.0.0.1:" + s.getAddress().getPort() + "/"; c.scope = List.of("127.0.0.1"); c.excluded = Guard.rules(List.of("/api/actuator/*")); Guard.active = c;
         var f = Discover.fingerprint(c);
-        eq(f.apiDocs.stream().filter(d -> d.result.equals(ApiDocs.FOUND)).map(d -> d.path + " " + d.endpointCount).toList(), List.of("/api/v3/api-docs 3")); eq(f.apiDocs.size(), 20);
+        eq(f.apiDocs.stream().filter(d -> d.result.equals(ApiDocs.FOUND)).map(d -> d.path + " " + d.endpointCount).toList(), List.of("/api/v3/api-docs 3")); eq(f.apiDocs.size(), 19); eq(calls.stream().filter(x -> x.equals("GET " + ApiDocs.MISSING_PAGE)).count(), 1L); // 없는 화면 주소 한 번도 20번 안에 센다
         eq(f.wellKnown.stream().map(w -> w.path).toList(), List.of("/api/v3/api-docs", "/swagger-ui/index.html", "/actuator")); // 로그인 없이 열린 주소는 문서가 아니어도 적고, 첫 화면은 적지 않는다
         eq(calls.size(), 2 + Discover.WELL_KNOWN.size() + 20); eq(calls.stream().allMatch(x -> x.startsWith("GET ")), true); eq(calls.stream().anyMatch(x -> x.contains("/api/actuator")), false);
         // 문서의 주소는 화면 후보가 아니라 API 후보로 넘어간다
         var disc = Discover.scanBundles(c, f); var none = new Model.Katana();
         eq(Normalize.unobserved(List.of(), disc, none, "").stream().map(x -> x.template + " " + x.source).toList(), List.of("/api/docs/{id} api-doc", "/api/hidden api-doc")); eq(Normalize.unobserved(List.of(), disc, none, "/api").size(), 2);
         eq(Normalize.routeSeeds(disc, none, c, ""), List.of());
-        Guard.active = null; s.stop(0);
+        c.discover.jsBundles = false; f.scripts.add("a.js"); int n0 = calls.size(); eq(Discover.scanBundles(c, f).candidates.stream().map(x -> x.path + " " + x.kind).sorted().toList(), List.of("/api/docs/{docId} api-doc", "/api/hidden api-doc")); eq(calls.size(), n0); // 번들을 읽지 않아도 문서의 주소는 넘긴다
+        s.stop(0);
+
+        // /api 밖만 401 로 지키는 웹과 /api 만 지키는 웹: 같은 쪽의 없는 주소와 견준다
+        for (boolean outside : List.of(true, false)) {
+            var s2 = srv(x -> { String p = x.getRequestURI().getPath(); send(x, p.equals("/") ? 200 : p.equals("/api/redoc") || p.equals("/redoc") ? 403 : p.startsWith("/api") != outside ? 401 : 404, "{}"); });
+            Cfg c2 = new Cfg(); c2.target = "http://127.0.0.1:" + s2.getAddress().getPort() + "/"; c2.scope = List.of("127.0.0.1"); Guard.active = c2; var f2 = Discover.fingerprint(c2);
+            eq(f2.apiDocs.stream().filter(d -> d.result.equals(ApiDocs.RESTRICTED)).map(d -> d.path).sorted().toList(), List.of("/api/redoc", "/redoc")); eq(f2.apiDocs.stream().filter(d -> d.path.equals("/v3/api-docs")).findFirst().get().result, outside ? ApiDocs.UNKNOWN : ApiDocs.NONE); s2.stop(0);
+        }
+        Guard.active = null;
         System.out.println("ok 공개 API 문서 찾기");
     }
     static ScreenAccess.Look look(String u, ScreenAccess.Kind k) { return new ScreenAccess.Look("http://h" + u, k, "이유", null); }
@@ -380,6 +389,16 @@ public class SelfTest {
         String json = Util.OUT.writeValueAsString(row); eq(json.contains("bodySample"), false); eq(json.contains(token), true);
         Guard.active = null; s.stop(0);
         System.out.println("ok 재호출과 탐침 결과에 남기는 값");
+
+        // 확인된 /actuator 에 단어를 붙여 만든 주소도 막은 곳이면 부르지 않는다
+        List<String> hit = Collections.synchronizedList(new ArrayList<>());
+        var act = srv(e -> { String u = e.getRequestURI().getPath(); hit.add(u); e.getResponseHeaders().add("content-type", "application/json"); send(e, u.equals("/actuator") || u.equals("/api/box") ? 200 : 404, u.equals("/actuator") ? "{\"_links\":{}}" : "{\"a\":1}"); });
+        c.target = "http://127.0.0.1:" + act.getAddress().getPort() + "/"; Guard.active = c; c.probe.suffixWords = List.of("/env", "/heapdump", "/mappings"); List<Model.Candidate> two = new ArrayList<>();
+        for (String u : List.of("/actuator", "/api/box")) { var k = new Model.Candidate(); k.template = u; k.source = "api-doc"; two.add(k); }
+        var done = new Replay(c, c.roles, Map.of("admin", auth)).run(List.of(), two); eq(done.probes.stream().filter(q -> q.exists).map(q -> q.template).sorted().toList(), List.of("/actuator", "/api/box"));
+        eq(hit.stream().filter(ApiDocs::forbidden).filter(u -> !u.matches("/actuator/zz\\w{8}")).toList(), List.of()); /* zz 는 없는 주소의 답을 보려고 만든 이름 */ eq(hit.contains("/actuator/mappings"), true); eq(hit.contains("/api/box/env"), true);
+        Guard.active = null; act.stop(0); c.probe.suffixWords = List.of();
+        System.out.println("ok 막은 /actuator 주소는 짐작해서도 부르지 않음");
 
         // 첫 주소에서 401 이나 500 만 와도 다른 값으로 채운 주소를 더 불러 본다
         for (int bad : List.of(404, 500)) for (boolean own2 : List.of(false, true)) {
