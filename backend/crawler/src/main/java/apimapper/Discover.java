@@ -70,10 +70,11 @@ final class Discover {
         p = p.replaceFirst("/+\\z", "");
         return p.isEmpty() ? "/" : p;
     }
+    /** 문서에 적힌 주소는 JS 번들을 읽지 않는 설정에서도 넘긴다 */
     static Discovered scanBundles(Cfg cfg, Fp fp) {
         Set<String> seen = new LinkedHashSet<>(), base = new LinkedHashSet<>();
         Deque<String> q = new ArrayDeque<>();
-        for (String s : fp.scripts) { String u = U.of(s, fp.landed == null ? cfg.target : fp.landed).href(); if (inScope(u, cfg.scope)) q.add(u); }
+        if (cfg.discover.jsBundles) for (String s : fp.scripts) { String u = U.of(s, fp.landed == null ? cfg.target : fp.landed).href(); if (inScope(u, cfg.scope)) q.add(u); }
         Map<String, Set<String>> paths = new LinkedHashMap<>();
         Pattern chunk = Pattern.compile("[\"'`]((?:\\.{0,2}/)?(?:assets|static|js|chunks)/[^\"'`]+?\\.js)[\"'`]"), bu = Pattern.compile("baseURL\\s*:\\s*[\"'`]([^\"'`]+)[\"'`]"),
                 route = Pattern.compile("(?<![A-Za-z0-9_])path\\s*:\\s*([\"'`])([A-Za-z][A-Za-z0-9_\\-/:]*)\\1");

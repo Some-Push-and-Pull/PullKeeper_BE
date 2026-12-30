@@ -253,7 +253,7 @@ final class Replay {
         if (row.exists && !last.matches("\\{.*\\}") && !c.suffixed && row.roles.values().stream().anyMatch(r -> r.result.equals("ALLOW")))
             for (String w : cfg.probe.suffixWords) { // 새로 확인한 경로에도 접미 단어를 붙여 한 단계 더
                 String t = c.template + w;
-                if (!seenT.add(t)) continue;
+                if (ApiDocs.forbidden(t) || !seenT.add(t)) continue;
                 Candidate n = new Candidate(); n.template = t; n.url = url.replaceFirst("[?#].*\\z", "") + w; n.source = "dictionary(suffix, 2단계)"; n.dictionary = n.suffixed = true;
                 q.add(n);
             }
