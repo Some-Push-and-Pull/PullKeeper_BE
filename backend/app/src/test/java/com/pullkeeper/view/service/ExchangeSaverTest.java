@@ -209,7 +209,7 @@ class ExchangeSaverTest {
 		RunRoles twoAccounts = new RunRoles(Map.of("roles", List.of(Map.of("roleId", 1, "rankLevel", 1, "isAnonymous", false,
 				"accounts", List.of(Map.of("accountId", 11), Map.of("accountId", 12))))));
 		List<EngineResult.Call> calls = List.of(documentCall("role1#11", 1, 404), documentCall("role1#12", 1, 200));
-		saver.save(dir, new EngineResult(List.of(), List.of(), NO_REPLAY, calls, List.of()), twoAccounts, Set.of(),
+		saver.save(dir, new EngineResult(List.of(), List.of(), List.of(), NO_REPLAY, calls, List.of()), twoAccounts, Set.of(),
 				Map.of("/documents/{id}", 70L), Map.of("GET /api/documents/{id}", 50L));
 		assertThat(links).extracting(ScreenEndpoint::getStatusCode).containsExactly(200);
 	}
@@ -293,11 +293,58 @@ class ExchangeSaverTest {
 		assertThat(saved).extracting(Exchange::getTargetAccountId).containsExactly(11L, 11L, 21L);
 	}
 
+	@Test
+	@DisplayName("역할을 바꿔 다시 부른 요청과 응답은 CROSS_REPLAY로 저장하고, 화면과 잇지 않고 저장한 요청을 돌려준다")
+	void savesReplay() throws Exception {
+		List<Exchange> returned = saveReplay("PUT /api/documents/{id}", Map.of("role2#21",
+				cell("DENY_403", 403, "/api/documents/3", "{\"message\":\"no\"}")));
+
+		assertThat(returned).isEqualTo(saved).hasSize(1);
+		Exchange exchange = saved.get(0);
+		assertThat(exchange.getKind()).isEqualTo(ExchangeKind.CROSS_REPLAY);
+		assertThat(exchange.getEndpointId()).isEqualTo(51L);
+		assertThat(exchange.getTargetRoleId()).isEqualTo(2L);
+		assertThat(exchange.getTargetAccountId()).isEqualTo(21L);
+		assertThat(exchange.getUrl()).isEqualTo(HOST + "/api/documents/3");
+		assertThat(exchange.getPageUrl()).isNull();
+		assertThat(exchange.getStatusCode()).isEqualTo(403);
+		assertThat(exchange.getReqHeadersJson()).containsEntry("authorization", "Bearer full-token");
+		assertThat(exchange.getTimeMs()).isEqualTo(18);
+		assertThat(exchange.getResSizeBytes()).isEqualTo(36);
+		assertThat(Files.readString(dir.resolve(exchange.getReqBodyFileKey()))).isEqualTo("{\"title\":\"a\"}");
+		assertThat(Files.readString(dir.resolve(exchange.getResBodyFileKey()))).isEqualTo("{\"message\":\"no\"}");
+		assertThat(links).isEmpty();
+	}
+
+	@Test
+	@DisplayName("보내지 않은 칸, 응답이 없는 칸, 로그인에 실패한 계정, 목록에 없는 API의 다시 부른 결과는 저장하지 않는다")
+	void skipsReplayWithoutResponse() {
+		saveReplay("PUT /api/documents/{id}", Map.of(
+				"role1#11", cell("SKIPPED_UNSAFE", null, null, null),
+				"role2#21", cell("ERROR", 0, "/api/documents/3", null),
+				"role9#99", cell("ALLOW", 200, "/api/documents/3", "{}")));
+		saveReplay("GET /api/fake-page", Map.of("role1#11", cell("ALLOW", 200, "/api/fake-page", "{}")));
+		assertThat(saved).isEmpty();
+	}
+
+	private List<Exchange> saveReplay(String key, Map<String, EngineResult.Cell> cells) {
+		EngineResult.Replay replay = new EngineResult.Replay(List.of(new EngineResult.Row(key, null, cells)), List.of());
+		return saver.save(dir, new EngineResult(List.of(), List.of(), List.of(), replay, List.of(), List.of()), ROLES,
+				Set.of("role9#99"), Map.of(), Map.of("PUT /api/documents/{id}", 51L));
+	}
+
+	private static EngineResult.Cell cell(String result, Integer status, String path, String resBody) {
+		boolean sent = path != null;
+		return new EngineResult.Cell(result, status, sent ? HOST + path : null, true,
+				sent ? Map.of("authorization", "Bearer full-token") : null, sent ? "{\"title\":\"a\"}" : null, JSON, resBody,
+				sent ? 1_000_000L : null, 18, 36, false);
+	}
+
 	private void saveProbes(EngineResult.Call... calls) {
 		EngineResult.Probe probe = new EngineResult.Probe("/api/health", HOST + "/api/health", true,
-				Map.of("role1#11", new EngineResult.Cell("ALLOW", 200, null, true)));
-		saver.save(dir, new EngineResult(List.of(), List.of(), new EngineResult.Replay(List.of(), List.of(probe)), List.of(),
-				List.of(calls)), ROLES, Set.of("role9#99"), Map.of(), Map.of("GET /api/health", 60L));
+				Map.of("role1#11", cell("ALLOW", 200, null, null)));
+		saver.save(dir, new EngineResult(List.of(), List.of(), List.of(), new EngineResult.Replay(List.of(), List.of(probe)),
+				List.of(), List.of(calls)), ROLES, Set.of("role9#99"), Map.of(), Map.of("GET /api/health", 60L));
 	}
 
 	private static EngineResult.Call probe(String role, int status, String resBody) {
@@ -319,7 +366,7 @@ class ExchangeSaverTest {
 		IntStream.rangeClosed(1, screenCount).forEach(i -> screenIds.put("/s" + i, (long) i));
 		Map<String, Long> endpointIds = new HashMap<>();
 		IntStream.rangeClosed(1, 20).forEach(i -> endpointIds.put("GET /api/a" + i, 1000L + i));
-		saver.save(dir, new EngineResult(List.of(), List.of(), NO_REPLAY, List.of(calls), List.of()), ROLES, Set.of(), screenIds, endpointIds);
+		saver.save(dir, new EngineResult(List.of(), List.of(), List.of(), NO_REPLAY, List.of(calls), List.of()), ROLES, Set.of(), screenIds, endpointIds);
 	}
 
 	private void save(List<EngineResult.Call> calls, EngineResult.Call... picked) {
@@ -332,7 +379,7 @@ class ExchangeSaverTest {
 			apis.add(new EngineResult.Api(call.method() + " /api/documents/{id}", call.method(), HOST, "/api/documents/{id}",
 					null, null, null, null, null, List.of(sample)));
 		}
-		saver.save(dir, new EngineResult(apis, List.of(), NO_REPLAY, calls, List.of()), ROLES, Set.of("role9#99"), Map.of("/documents/{id}", 70L),
+		saver.save(dir, new EngineResult(apis, List.of(), List.of(), NO_REPLAY, calls, List.of()), ROLES, Set.of("role9#99"), Map.of("/documents/{id}", 70L),
 				Map.of("GET /api/documents/{id}", 50L, "PUT /api/documents/{id}", 51L));
 	}
 

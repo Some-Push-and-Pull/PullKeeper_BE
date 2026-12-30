@@ -6,9 +6,10 @@ import com.pullkeeper.view.entity.Endpoint;
 import com.pullkeeper.view.entity.EndpointParam;
 import com.pullkeeper.view.entity.EndpointRoleAccess;
 import com.pullkeeper.view.entity.EndpointSource;
+import com.pullkeeper.view.entity.Exchange;
+import com.pullkeeper.view.entity.ExchangeKind;
 import com.pullkeeper.view.entity.ParamLocation;
 import com.pullkeeper.view.entity.Screen;
-import com.pullkeeper.view.entity.ScreenAccess;
 import com.pullkeeper.view.entity.ScreenRoleView;
 import com.pullkeeper.view.entity.Suspicion;
 import com.pullkeeper.view.repository.EndpointParamRepository;
@@ -25,8 +26,10 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -49,13 +52,21 @@ public class CrawlResultSaver {
 	private final EndpointRoleAccessRepository endpointRoleAccesses;
 	private final ExchangeSaver exchangeSaver;
 
+	/** 계정 하나로 다시 부르거나 탐침으로 부른 결과. 근거 요청을 찾으려고 계정과 응답 코드를 함께 보관 */
+	private record Replayed(Long accountId, Integer status, AccessJudge.Access access) {
+	}
+
 	/** 저장 전에 모으는 API 하나. replayed는 역할별 재호출 결과 */
 	private record Found(String method, String host, String template, Set<CollectSource> sources, EndpointParams params,
-			Set<RunRoles.Role> callers, Set<RunRoles.Role> succeeded, Map<RunRoles.Role, List<AccessJudge.Access>> replayed) {
+			Set<RunRoles.Role> callers, Set<RunRoles.Role> succeeded, Map<RunRoles.Role, List<Replayed>> replayed) {
 
 		Found(String method, String origin, String template) {
 			this(method, origin.replaceFirst("^[a-zA-Z]+://([^/?#]*).*$", "$1"), template,
 					EnumSet.noneOf(CollectSource.class), new EndpointParams(), new HashSet<>(), new HashSet<>(), new HashMap<>());
+		}
+
+		String key() {
+			return method + " " + template;
 		}
 	}
 
@@ -66,7 +77,7 @@ public class CrawlResultSaver {
 	 */
 	@Transactional
 	public void save(CrawlRun run) {
-		// TODO: 화면 진입 판정과 화면 이동 파일은 T12에서 추가
+		// TODO: 화면 이동 파일(screen-edges.json)은 엔진이 만든 뒤 추가 (T63)
 		Path dir = Path.of(run.getResultDir());
 		EngineResult result = reader.read(dir);
 		RunRoles roles = new RunRoles(run.getConfigSnapshotJson());
@@ -83,28 +94,26 @@ public class CrawlResultSaver {
 		// 같은 역할의 계정이 모두 실패해야 그 역할의 로그인 실패
 		failedRoles.removeAll(loggedIn);
 
-		Map<String, Long> screenIds = saveScreens(run.getId(), result, roles, failedRoles);
+		Map<String, Long> screenIds = saveScreens(run.getId(), result, roles, failedNames, failedRoles);
 		List<Found> found = collect(result, roles, failedNames);
-		Map<String, Long> endpointIds = saveEndpoints(run.getId(), found, roles, failedRoles);
-		exchangeSaver.save(dir, result, roles, failedNames, screenIds, endpointIds);
+		Map<String, Long> endpointIds = saveEndpoints(run.getId(), found);
+		List<Exchange> exchanges = exchangeSaver.save(dir, result, roles, failedNames, screenIds, endpointIds);
+		saveAccesses(found, endpointIds, roles, failedRoles, exchanges);
 		log.info("엔진 결과 저장 runId={} 화면={} API={} 역할={}", run.getId(), screenIds.size(), found.size(), roles.all().size());
 	}
 
-	private Map<String, Long> saveScreens(Long runId, EngineResult result, RunRoles roles, Set<RunRoles.Role> failedRoles) {
-		Map<String, Map<RunRoles.Role, String>> captures = new LinkedHashMap<>();
-		Map<String, Set<RunRoles.Role>> tried = new HashMap<>();
-		for (EngineResult.Crawl crawl : result.crawls()) {
-			for (String page : crawl.pagesVisited()) {
-				String template = PathTemplates.screen(page);
-				captures.computeIfAbsent(template, k -> new HashMap<>());
-				roles.find(crawl.role()).ifPresent(role -> tried.computeIfAbsent(template, k -> new HashSet<>()).add(role));
+	/** 화면 목록은 엔진이 판정한 화면. 03-crawls.json에는 모두 404인 화면도 남아 있어 쓰지 않음 (3.7.4) */
+	private Map<String, Long> saveScreens(Long runId, EngineResult result, RunRoles roles, Set<String> failedNames,
+			Set<RunRoles.Role> failedRoles) {
+		Map<String, Map<RunRoles.Role, EngineResult.Entry>> entries = new LinkedHashMap<>();
+		for (EngineResult.Entry entry : result.entries()) {
+			Map<RunRoles.Role, EngineResult.Entry> byRole = entries.computeIfAbsent(PathTemplates.screen(entry.template()),
+					k -> new HashMap<>());
+			if (!failedNames.contains(entry.role())) {
+				roles.find(entry.role()).ifPresent(role -> byRole.merge(role, entry, ScreenEntries::better));
 			}
-			crawl.screens().forEach((page, file) -> {
-				Map<RunRoles.Role, String> byRole = captures.computeIfAbsent(PathTemplates.screen(page), k -> new HashMap<>());
-				roles.find(crawl.role()).ifPresent(role -> byRole.putIfAbsent(role, checkInside(file)));
-			});
 		}
-		List<Screen> saved = screens.saveAll(captures.keySet().stream().map(template -> Screen.builder()
+		List<Screen> saved = screens.saveAll(entries.keySet().stream().map(template -> Screen.builder()
 				.crawlRunId(runId)
 				.routeTemplate(template)
 				.segmentCount(PathTemplates.segments(template).size())
@@ -113,29 +122,12 @@ public class CrawlResultSaver {
 		List<ScreenRoleView> views = new ArrayList<>();
 		for (Screen screen : saved) {
 			for (RunRoles.Role role : roles.all()) {
-				String capture = captures.get(screen.getRouteTemplate()).get(role);
-				// 접근 거부 화면도 사진이 있어 진입으로 볼 수 없음. T12에서 판정을 넣기 전까지 모두 미확인
-				views.add(ScreenRoleView.builder()
-						.screenId(screen.getId())
-						.targetRoleId(role.id())
-						.access(ScreenAccess.UNKNOWN)
-						.unknownReason(capture != null ? "사진은 있지만 진입 여부를 아직 판정하지 않음" : failedRoles.contains(role) ? "로그인 실패"
-								: tried.getOrDefault(screen.getRouteTemplate(), Set.of()).contains(role)
-										? "열었지만 도착을 확인하지 못함" : "이 역할로 열지 않음")
-						.captureFileKey(capture)
-						.build());
+				views.add(ScreenEntries.toView(screen.getId(), role, entries.get(screen.getRouteTemplate()).get(role),
+						failedRoles.contains(role)));
 			}
 		}
 		screenRoleViews.saveAll(views);
 		return saved.stream().collect(Collectors.toMap(Screen::getRouteTemplate, Screen::getId));
-	}
-
-	/** 캡처 경로는 결과 폴더 안의 상대 경로만 저장. 나중에 파일을 내려줄 때 폴더 밖을 열지 못하게 함 */
-	private static String checkInside(String file) {
-		if (file.startsWith("/") || file.contains("\\") || file.contains(":") || List.of(file.split("/")).contains("..")) {
-			throw new IllegalStateException("결과 폴더 밖의 캡처 경로");
-		}
-		return file;
 	}
 
 	private List<Found> collect(EngineResult result, RunRoles roles, Set<String> failedNames) {
@@ -202,12 +194,12 @@ public class CrawlResultSaver {
 		cells.forEach((name, cell) -> {
 			if (!failedNames.contains(name)) {
 				roles.find(name).ifPresent(role -> f.replayed().computeIfAbsent(role, k -> new ArrayList<>())
-						.add(AccessJudge.convert(f.method() + " " + f.template(), cell.result())));
+						.add(new Replayed(roles.accountId(name), cell.status(), AccessJudge.convert(f.key(), cell.result()))));
 			}
 		});
 	}
 
-	private Map<String, Long> saveEndpoints(Long runId, List<Found> found, RunRoles roles, Set<RunRoles.Role> failedRoles) {
+	private Map<String, Long> saveEndpoints(Long runId, List<Found> found) {
 		List<String> prefix = PathTemplates.commonPrefix(found.stream().map(Found::template).toList());
 		List<Endpoint> saved = endpoints.saveAll(found.stream().map(f -> Endpoint.builder()
 				.crawlRunId(runId)
@@ -220,7 +212,6 @@ public class CrawlResultSaver {
 				.build()).toList());
 		List<EndpointSource> sources = new ArrayList<>();
 		List<EndpointParam> params = new ArrayList<>();
-		List<EndpointRoleAccess> accesses = new ArrayList<>();
 		for (int i = 0; i < saved.size(); i++) {
 			Long id = saved.get(i).getId();
 			Found f = found.get(i);
@@ -233,21 +224,46 @@ public class CrawlResultSaver {
 					.required(key.location() == ParamLocation.PATH ? true : null)
 					.exampleValue(param.example())
 					.build()));
+		}
+		endpointSources.saveAll(sources);
+		endpointParams.saveAll(params);
+		return saved.stream().collect(Collectors.toMap(e -> e.getMethod() + " " + e.getPathTemplate(), Endpoint::getId));
+	}
+
+	/** 근거 요청의 번호가 필요해 요청과 응답을 저장한 뒤에 실행 */
+	private void saveAccesses(List<Found> found, Map<String, Long> endpointIds, RunRoles roles, Set<RunRoles.Role> failedRoles,
+			List<Exchange> exchanges) {
+		Map<EndpointRoleAccess.Key, List<Exchange>> saved = exchanges.stream()
+				.collect(Collectors.groupingBy(e -> new EndpointRoleAccess.Key(e.getEndpointId(), e.getTargetRoleId())));
+		List<EndpointRoleAccess> accesses = new ArrayList<>();
+		for (Found f : found) {
+			Long id = endpointIds.get(f.key());
 			for (RunRoles.Role role : roles.all()) {
-				AccessJudge.Access access = AccessJudge.judge(failedRoles.contains(role), f.succeeded().contains(role),
-						f.replayed().getOrDefault(role, List.of()));
+				List<Replayed> replayed = f.replayed().getOrDefault(role, List.of());
+				boolean succeeded = f.succeeded().contains(role);
+				AccessJudge.Access access = AccessJudge.judge(failedRoles.contains(role), succeeded,
+						replayed.stream().map(Replayed::access).toList());
 				accesses.add(EndpointRoleAccess.builder()
 						.endpointId(id)
 						.targetRoleId(role.id())
 						.result(access.result())
 						.unknownReason(access.reason())
+						.exchangeId(evidence(access, succeeded, replayed,
+								saved.getOrDefault(new EndpointRoleAccess.Key(id, role.id()), List.of())))
 						.suspicion(AccessJudge.isSuspect(role, access, f.callers()) ? Suspicion.SUSPECT : Suspicion.NONE)
 						.build());
 			}
 		}
-		endpointSources.saveAll(sources);
-		endpointParams.saveAll(params);
 		endpointRoleAccesses.saveAll(accesses);
-		return saved.stream().collect(Collectors.toMap(e -> e.getMethod() + " " + e.getPathTemplate(), Endpoint::getId));
+	}
+
+	/** 판정의 근거가 된 요청 (3.7.3). 화면에서 성공한 요청, 판정과 결과가 같은 계정의 요청 순서. 저장한 것이 없으면 null */
+	private static Long evidence(AccessJudge.Access access, boolean succeeded, List<Replayed> replayed, List<Exchange> saved) {
+		Stream<Exchange> crawled = saved.stream().filter(e -> succeeded && e.getKind() == ExchangeKind.CRAWLED
+				&& e.getStatusCode() != null && e.getStatusCode() / 100 == 2);
+		Stream<Exchange> called = replayed.stream().filter(r -> r.access().equals(access))
+				.flatMap(r -> saved.stream().filter(e -> e.getKind() != ExchangeKind.CRAWLED && e.getStatusCode() != null
+						&& e.getStatusCode().equals(r.status()) && Objects.equals(e.getTargetAccountId(), r.accountId())));
+		return Stream.concat(crawled, called).map(Exchange::getId).findFirst().orElse(null);
 	}
 }
