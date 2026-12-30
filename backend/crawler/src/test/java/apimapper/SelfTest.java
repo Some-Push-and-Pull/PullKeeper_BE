@@ -384,6 +384,8 @@ public class SelfTest {
         docs(); access(); shots();
         replay(); screens("/login"); screens("/signin");
 
+        OwnersTest.run();
+
         AtomicInteger hits = new AtomicInteger();
         var out = srv(x -> { hits.incrementAndGet(); send(x, 200, "outside"); });
         String outside = "http://127.0.0.1:" + out.getAddress().getPort() + "/x";

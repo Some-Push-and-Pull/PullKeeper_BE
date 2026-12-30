@@ -23,6 +23,7 @@ import com.pullkeeper.view.repository.EndpointParamRepository;
 import com.pullkeeper.view.repository.EndpointRepository;
 import com.pullkeeper.view.repository.EndpointRoleAccessRepository;
 import com.pullkeeper.view.repository.EndpointSourceRepository;
+import com.pullkeeper.view.repository.ResourceOwnerRepository;
 import com.pullkeeper.view.repository.ScreenRepository;
 import com.pullkeeper.view.repository.ScreenRoleViewRepository;
 import java.nio.file.Files;
@@ -349,7 +350,8 @@ class CrawlResultSaverTest {
 		new CrawlResultSaver(new EngineResultReader(json), json, repository(ScreenRepository.class),
 				repository(ScreenRoleViewRepository.class), repository(EndpointRepository.class),
 				repository(EndpointSourceRepository.class), repository(EndpointParamRepository.class),
-				repository(EndpointRoleAccessRepository.class), exchangeSaver)
+				repository(EndpointRoleAccessRepository.class), exchangeSaver,
+				new ResourceOwnerSaver(new EngineResultReader(json), repository(ResourceOwnerRepository.class)))
 				.save(CrawlRun.builder().id(1L).projectId(1L).configSnapshotJson(SNAPSHOT).resultDir(dir.toString()).build());
 	}
 
