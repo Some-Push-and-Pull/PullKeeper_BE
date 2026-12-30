@@ -42,7 +42,7 @@ class ExchangeSaver {
 	private static final String BODY_DIR = "bodies";
 	/** 엔진이 20,000자에서 자르고 뒤에 붙이는 표시. 예: …(+38228). 자른 뒤 비밀번호를 가려 본문은 더 짧을 수 있음 */
 	private static final Pattern CUT_MARK = Pattern.compile("…\\(\\+\\d+\\)\\z");
-	private static final Pattern TEXT_TYPE = Pattern.compile("json|xml|text/|javascript|x-www-form-urlencoded");
+	static final Pattern TEXT_TYPE = Pattern.compile("json|xml|text/|javascript|x-www-form-urlencoded");
 
 	private static final int NO_RESPONSE = 0;
 	private static final int COMMON_MIN_SCREENS = 5;
