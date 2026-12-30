@@ -2,6 +2,7 @@ package com.pullkeeper.view.dto;
 
 import com.pullkeeper.view.entity.AccessResult;
 import com.pullkeeper.view.entity.CollectSource;
+import com.pullkeeper.view.entity.EndpointRoleAccess;
 import com.pullkeeper.view.entity.Suspicion;
 import com.pullkeeper.view.entity.UnknownReason;
 import java.util.List;
@@ -17,6 +18,14 @@ public record EndpointListResponse(List<Item> endpoints) {
 
 	/** 역할 하나의 저장된 판정. 직급이 높은 순서, 비로그인은 맨 뒤 */
 	public record Access(Long roleId, AccessResult result, UnknownReason unknownReason, Suspicion suspicion) {
+
+		/** 저장된 판정을 그대로 전달. 판정이 없는 칸은 허용으로 보이지 않게 미확인으로 표시 (3.7.3). VIEW-008도 함께 사용 */
+		public static Access of(Long roleId, EndpointRoleAccess access) {
+			if (access == null) {
+				return new Access(roleId, AccessResult.UNKNOWN, UnknownReason.NOT_SENT, Suspicion.NONE);
+			}
+			return new Access(roleId, access.getResult(), access.getUnknownReason(), access.getSuspicion());
+		}
 	}
 
 	/** 순서대로 요청과 응답 있음, 요청만 있음, 주소만 찾음 */

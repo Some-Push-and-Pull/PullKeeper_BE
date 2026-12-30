@@ -7,13 +7,10 @@ import com.pullkeeper.crawl.entity.CrawlRun;
 import com.pullkeeper.crawl.service.CrawlRunAccess;
 import com.pullkeeper.view.dto.EndpointListResponse;
 import com.pullkeeper.view.dto.EndpointListResponse.RecordState;
-import com.pullkeeper.view.entity.AccessResult;
 import com.pullkeeper.view.entity.CollectSource;
 import com.pullkeeper.view.entity.Endpoint;
 import com.pullkeeper.view.entity.EndpointRoleAccess;
 import com.pullkeeper.view.entity.ParamLocation;
-import com.pullkeeper.view.entity.Suspicion;
-import com.pullkeeper.view.entity.UnknownReason;
 import com.pullkeeper.view.repository.EndpointListRepository;
 import com.pullkeeper.view.repository.EndpointListRepository.ExchangeCount;
 import com.pullkeeper.view.repository.EndpointListRepository.ParamRow;
@@ -72,17 +69,9 @@ public class EndpointListService {
 					params.getOrDefault(id, List.of()).stream().filter(param -> !isLogin(param)).map(ParamRow::name)
 							.distinct().toList(),
 					screens.getOrDefault(id, List.of()).stream().map(ScreenRow::screenId).toList(),
-					roleIds.stream().map(roleId -> toAccess(roleId, accesses.get(new EndpointRoleAccess.Key(id, roleId))))
-							.toList());
+					roleIds.stream().map(roleId -> EndpointListResponse.Access.of(roleId,
+							accesses.get(new EndpointRoleAccess.Key(id, roleId)))).toList());
 		}).toList());
-	}
-
-	/** 저장된 판정을 그대로 전달. 판정이 없는 칸은 허용으로 보이지 않게 미확인으로 표시 (3.7.3) */
-	private static EndpointListResponse.Access toAccess(Long roleId, EndpointRoleAccess access) {
-		if (access == null) {
-			return new EndpointListResponse.Access(roleId, AccessResult.UNKNOWN, UnknownReason.NOT_SENT, Suspicion.NONE);
-		}
-		return new EndpointListResponse.Access(roleId, access.getResult(), access.getUnknownReason(), access.getSuspicion());
 	}
 
 	/** answered가 null이면 요청 기록이 없는 API. 막았거나 응답을 못 받은 요청만 있으면 요청만 있음 */
