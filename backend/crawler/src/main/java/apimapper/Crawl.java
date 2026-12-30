@@ -137,7 +137,7 @@ class Crawl {
             return ok(() -> loc.click(opt.apply(1500)));
         }
     }
-    boolean click(Item it, double timeout) { return clickEl(el(it.sig), it.hasInner, timeout); }
+    boolean click(Item it, double timeout) { t0 += Throttle.hold(page.url(), page); return clickEl(el(it.sig), it.hasInner, timeout); }
 
     @SuppressWarnings("unchecked")
     List<String> links() {
@@ -656,7 +656,7 @@ class Crawl {
         }
         if (DEBUG) context.onRequest(r -> { if (!r.method().equals("GET") && !r.url().contains("socket.io")) log("[debug]   req " + r.method() + " " + cut(r.url(), 100)); });
         stamp();
-        context.onRequestFinished(this::onFinished);
+        context.onRequestFinished(inTurn(context, this::onFinished));
         context.route((String u) -> isHttp(u) && inScope(u, cfg.scope) && !isPolling(u), this::onRoute);
         context.route((String u) -> isHttp(u) && Guard.zone(u, cfg) == Guard.Zone.SIBLING && !isPolling(u), r -> { if (r.request().resourceType().equals("document")) ok(r::fallback); else onRoute(r); });
 
@@ -738,7 +738,7 @@ class Crawl {
     }
     /** 화면을 열고 응답 코드와, 막아서 따라가지 않은 이동을 기억한다 */
     private Response load(String url, int timeout) {
-        lastNav = null;
+        lastNav = null; t0 += Throttle.hold(url, page); // 막혀서 기다린 시간은 역할의 제한 시간에서 뺀다
         Response r = openFresh(page, url, timeout), n = r != null ? r : lastNav; // 제외 범위가 있으면 한 번씩 검사하며 옮겨 가서 r 이 비어 있다
         lastStatus = n == null ? 0 : n.status();
         leftTo = n != null && n.headers().containsKey("x-apimapper-status") ? n.headers().get("location") : null;
@@ -761,9 +761,16 @@ class Crawl {
         stuck = false; leftTo = null; lastStatus = 0;
         loadMiss = false; openHeader = null; state.action = "load"; state.page = pageKey(url);
         if (Guard.excluded(url, cfg)) { ok(() -> page.navigate("about:blank")); return; }
-        Response resp = load(url, 15000);
-        lastDoc = resp == null ? null : squash(bodyText(resp));
-        ready();
+        Set<String> limited = Guard.who(context).limited;
+        for (int n = 0; ; n++) { // 화면이 부른 조회가 429, 503 으로 막혔으면 기다렸다가 다시 연다 (3.8.3)
+            limited.clear(); loadMiss = false;
+            Response resp = load(url, 15000);
+            lastDoc = resp == null ? null : squash(bodyText(resp));
+            ready();
+            if (limited.isEmpty() || n >= Throttle.RETRIES) break;
+            Throttle.retried(url);
+        }
+        limited.clear();
         dismissGreeting();
         if (isHttp(page.url()) && !inScope(page.url(), cfg.scope)) { // 안 → 안 → 밖 으로 이어진 이동은 도착 주소를 보고 빠진다
             log("[crawl:" + role.name + "] 범위 밖으로 이동됨 → 중단: " + cut(page.url(), 80));
@@ -1060,7 +1067,7 @@ class Crawl {
         pageSelects(here);
         pageDrop(here);
         // 검색 폼이나 필터를 건드렸으면 화면을 다시 불러 원래 목록으로 되돌린다
-        if (state.needReset && !state.filesStaged && page.url().equals(here)) goTo(here);
+        if ((state.needReset || !Guard.who(context).limited.isEmpty()) && !state.filesStaged && page.url().equals(here)) goTo(here);
         state.needReset = state.filesStaged = false;
 
         clickLoop(here);

@@ -18,6 +18,7 @@ final class Guard {
     /** 브라우저 하나가 지금 무엇을 하는 중인지 */
     static final class Who {
         Cfg.Role role; boolean login, deletePhase, purge, selfDestroy; final Set<String> selfIds = Collections.synchronizedSet(new HashSet<>());
+        /** 화면이 부른 조회 가운데 429, 503 으로 막힌 것. 화면을 다시 열면 비운다 */ final Set<String> limited = Collections.synchronizedSet(new HashSet<>());
         BiConsumer<Request, String> onBlocked; java.util.function.Consumer<String> onRedirect = u -> { };
     }
     private static final Map<BrowserContext, Who> WHO = Collections.synchronizedMap(new WeakHashMap<>());

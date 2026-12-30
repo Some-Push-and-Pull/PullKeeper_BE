@@ -27,7 +27,7 @@ public final class Main {
             List<String> a = List.of(args);
             String file = a.stream().filter(x -> x.endsWith(".json")).findFirst().orElse("config.json");
             only = opt(a, "--only"); String rf = opt(a, "--roles"); roleFilter = rf == null ? null : List.of(rf.split(",")); noDestructive = a.contains("--no-destructive");
-            cfg = Cfg.load(Paths.get(file)); Guard.active = cfg; Files.createDirectories(cfg.out);
+            cfg = Cfg.load(Paths.get(file)); Guard.active = cfg; Throttle.begin(cfg); Files.createDirectories(cfg.out);
             Map<String, Object> meta = new LinkedHashMap<>(); meta.put("target", cfg.target); meta.put("profile", cfg.profile); meta.put("engineOnly", cfg.engineOnly); meta.put("only", only); meta.put("roleNames", cfg.roles.stream().map(r -> r.name).toList());
             Progress.init(cfg.out, meta);
             run();
@@ -196,7 +196,7 @@ public final class Main {
             fp = M.readValue(f("01-fingerprint.json").toFile(), Fp.class); df = M.readValue(f("02-discovered.json").toFile(), DiscFile.class);
             exchanges = readJson(f("03-exchanges.json"), XS, List.of()); crawls = readJson(f("03-crawls.json"), CS, List.of()); oldForms = readJson(f("forms.json"), new TypeReference<List<FormLog>>() {}, List.of()); Har.begin(cfg, r -> false);
         }
-        if ("crawl".equals(only)) { Progress.done(Map.of("seconds", sec(t0))); return; }
+        if ("crawl".equals(only)) { writeJson(f("throttle.json"), Throttle.rows()); Progress.done(Map.of("seconds", sec(t0))); return; }
         List<Cfg.Role> roles = new ArrayList<>(cfg.roles);
         if (crawls.stream().anyMatch(c -> c.role.equals("disposable") && c.ok) && roles.stream().noneMatch(r -> r.disposable)) {
             Cfg.Role d = new Cfg.Role(); d.name = "disposable"; d.disposable = true; d.level = roles.stream().filter(r -> r.username != null).mapToInt(r -> r.level).min().orElse(1); roles.add(d);
@@ -261,6 +261,7 @@ public final class Main {
         long hi = issues.stream().filter(i -> i.severity.equals("high")).count(), md = issues.stream().filter(i -> i.severity.equals("medium")).count();
         log("[done] " + sec(t0) + "s · 엔드포인트 " + inv.size() + " · 이상징후 high=" + hi + " medium=" + md);
         log("[done] 리포트: " + report);
+        writeJson(f("throttle.json"), Throttle.rows());
         Progress.done(Map.of("seconds", sec(t0), "endpoints", inv.size(), "issues", Map.of("high", hi, "medium", md)));
     }
     private static long sec(long t0) { return Math.round((System.currentTimeMillis() - t0) / 1000.0); }

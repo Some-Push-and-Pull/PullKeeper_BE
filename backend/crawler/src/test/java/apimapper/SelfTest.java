@@ -384,6 +384,46 @@ public class SelfTest {
         System.out.println("ok 요청마다 부른 화면과 동작");
     }
 
+    /** 429, 503 으로 막는 웹에서 기다렸다가 끝까지 가는지 (3.8.3) */
+    static void throttled() throws Exception {
+        eq(Throttle.after("2", 0), 2000L); eq(Throttle.after(null, 0), -1L); eq(Throttle.after("x", 0), -1L); eq(Throttle.after("Thu, 01 Jan 1970 00:00:09 GMT", 4000), 5000L);
+        Map<String, java.util.concurrent.atomic.AtomicInteger> n = new java.util.concurrent.ConcurrentHashMap<>();
+        var s = srv(x -> {
+            String p = x.getRequestURI().getPath(), k = x.getRequestMethod() + " " + p; int i = n.computeIfAbsent(k, q -> new java.util.concurrent.atomic.AtomicInteger()).incrementAndGet();
+            x.getResponseHeaders().add("content-type", p.startsWith("/api") ? "application/json" : "text/html; charset=utf-8");
+            if (k.equals("GET /api/v/list") && i <= 2 || k.equals("POST /api/v/save") && i == 1 || k.equals("GET /plain") && i == 1) { x.getResponseHeaders().add("retry-after", "1"); send(x, 429, "{}"); }
+            else if (p.equals("/api/v/count") && i % 9 == 0) { x.getResponseHeaders().add("retry-after", "1"); send(x, 429, "{}"); }
+            else if (p.equals("/live")) { if (i > 3) Util.nap(400); send(x, 200, "<h1>현황</h1><button onclick=\"fetch('/api/v/more')\">더 보기</button><script>setInterval(() => fetch('/api/v/count'), 100)</script>"); } // 계속 부르는 화면에서 막혀도 멈추지 않아야 한다
+            else if (p.equals("/api/v/down")) { x.getResponseHeaders().add("retry-after", "0"); send(x, 503, "{}"); }
+            else send(x, 200, p.startsWith("/api") ? "{\"a\":1}" : p.equals("/items") ? "<h1>목록</h1><button onclick=\"fetch('/api/v/save',{method:'POST',body:'a'})\">저장</button><script>fetch('/api/v/list')</script>" : "<h1>처음</h1><a href=/items>목록</a> <a href=/live>현황</a><script>fetch('/api/v/down')</script>");
+        });
+        String base = "http://127.0.0.1:" + s.getAddress().getPort();
+        Cfg c = new Cfg(); c.target = base + "/"; c.scope = List.of("127.0.0.1"); c.crawl.dummyEmail = "a@b.c"; c.crawl.dummyEmails = List.of("a@b.c"); c.crawl.screenshots = false; c.crawl.dryRunDanger = false; c.crawl.revisitAfterWrite = 0;
+        c.out = java.nio.file.Files.createTempDirectory("throttle"); c.DENIED = c.EXIT = Util.rx("(?!)"); c.SUBMIT = Util.rx("(?!)"); c.CANCEL = Util.rx("닫기"); c.exemptRx = Util.rx("login"); Guard.active = c; Throttle.begin(c);
+        var r = new Cfg.Role(); r.name = "anon"; c.roles.add(r); List<Model.Exchange> sink = Collections.synchronizedList(new ArrayList<>());
+        try (var b = new Util.Session(c)) { new Crawl(c, r, sink).run(b.browser, List.of()); }
+        eq(sink.stream().anyMatch(x -> x.url.endsWith("/api/v/list") && x.status == 200), true); // 막힌 화면을 다시 열어 받았다
+        eq(sink.stream().anyMatch(x -> x.url.endsWith("/api/v/more")), true); eq(n.get("GET /api/v/count").get() > 9, true);
+        eq(n.get("POST /api/v/save").get(), 1); // 저장 요청은 막혀도 다시 보내지 않는다
+        eq(Util.send(Util.HTTP, "GET", base + "/plain", Map.of(), null, 5000).status(), 200); eq(n.get("GET /plain").get(), 2);
+        var row = Throttle.rows().get(0); eq(row.host, "127.0.0.1:" + s.getAddress().getPort()); eq(row.count429 > 4, true); eq(row.simulated, false); eq(row.retries >= 3 && row.waitedMs >= 1000 && row.maxDelayMs >= 1000, true);
+        eq(List.copyOf(row.gaveUp).stream().filter(u -> !u.endsWith("/count")).sorted().toList(), List.of("GET " + base + "/api/v/down", "POST " + base + "/api/v/save"));
+        // 밀린 응답이 있을 때 다른 화면을 열어도, 본문을 읽느라 화면 이동을 붙잡은 채 멈추지 않는다
+        List<String> read = new ArrayList<>();
+        java.util.concurrent.CompletableFuture.runAsync(() -> { try (var b = new Util.Session(c)) {
+            var x = b.browser.newContext(); Util.scopeGuard(x, c); x.onRequestFinished(Util.inTurn(x, q -> read.add(q.url() + " " + (Crawl.bodyText(q.response()) != null))));
+            Page q = x.newPage(); for (int i = 0; i < 6; i++) { Util.open(q, base + "/live"); Util.sleep(q, 300); Util.nap(1000); }
+        } }).get(60, java.util.concurrent.TimeUnit.SECONDS);
+        eq(read.stream().filter(u -> u.endsWith("/count true")).count() > 10, true);
+        // 흉내 낸 429 는 서버로 보내지 않는다. 20번 이어서 성공하면 간격이 돌아온다
+        c.replay.simulate429 = 3; Throttle.begin(c); int before = n.get("GET /plain").get();
+        for (int i = 0; i < 2; i++) eq(Util.send(Util.HTTP, "GET", base + "/plain", Map.of(), null, 5000).status(), 200);
+        eq(Util.send(Util.HTTP, "GET", base + "/plain", Map.of(), null, 5000).status(), 200); eq(n.get("GET /plain").get() - before, 3);
+        row = Throttle.rows().get(0); eq(row.simulated, true); eq(row.count429, 1); eq(row.retries, 1); eq(row.gaveUp.size(), 0);
+        c.replay.simulate429 = 0; Throttle.begin(c); Guard.active = null; s.stop(0);
+        System.out.println("ok 429, 503 이 나오면 기다렸다가 다시 보냄");
+    }
+
     static int rgb(java.awt.image.BufferedImage i, int x, int y) { return i.getRGB(x, y) & 0xffffff; }
     /** 비슷한 색인지. JPG 는 색이 조금 달라진다 */
     static boolean near(int a, int b) { for (int k = 0; k < 24; k += 8) if (Math.abs((a >> k & 255) - (b >> k & 255)) > 12) return false; return true; }
@@ -669,7 +709,7 @@ public class SelfTest {
         mask();
         stack(); site();
         docs(); access(); shots();
-        replay(); safe(true); safe(false); forms(true); forms(false); har(); screens("/login"); screens("/signin"); edges(); origin();
+        replay(); safe(true); safe(false); forms(true); forms(false); har(); screens("/login"); screens("/signin"); edges(); origin(); throttled();
 
         OwnersTest.run();
 

@@ -33,7 +33,7 @@ public class Cfg implements Cloneable {
         public Crawl copy() { try { return (Crawl) clone(); } catch (CloneNotSupportedException e) { throw new RuntimeException(e); } }
     }
     public static class Discover { public boolean useKatana = true, jsBundles = true, probeWellKnown = true, dictionaryProbe = true; }
-    public static class Replay { public List<String> methods = List.of("GET", "HEAD"); public boolean allowUnsafeMethods, tamperHeaders = true; /* tamperHeaders: 권한 헤더 값을 바꿔 보내 보기 */ public int delayMs = 50, concurrency = 6; }
+    public static class Replay { public List<String> methods = List.of("GET", "HEAD"); public boolean allowUnsafeMethods, tamperHeaders = true; /* tamperHeaders: 권한 헤더 값을 바꿔 보내 보기 */ public int delayMs = 50, concurrency = 6, simulate429; /* simulate429: 조회 요청 몇 번에 한 번 429 를 흉내 낼지. 0 이면 끔 (3.8.3) */ }
     public static class Probe { public List<String> childWords = List.of(), suffixWords = List.of(); public int maxProbes = 1500; }
 
     public String target, outDir, profile;
