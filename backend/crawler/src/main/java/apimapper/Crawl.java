@@ -476,7 +476,7 @@ class Crawl {
     }
     /** 제출로 나간 요청: 저장 요청을 먼저, 그중 막은 것과 실패한 것을 먼저 본다. 토큰 갱신은 뺀다 */
     private Exchange answer(int from) {
-        List<Exchange> l = sink.subList(Math.min(from, sink.size()), sink.size()).stream().filter(x -> x.action != null && x.action.startsWith("submit:") && !isPolling(x.url) && (READ.contains(x.method) || !has(cfg.exemptRx, or(() -> U.of(x.url).pathname, "")))).toList();
+        List<Exchange> l = sink.subList(Math.min(from, sink.size()), sink.size()).stream().filter(x -> x.did != null && x.did.startsWith("submit:") && !isPolling(x.url) && (READ.contains(x.method) || !has(cfg.exemptRx, or(() -> U.of(x.url).pathname, "")))).toList();
         List<Exchange> w = l.stream().filter(x -> !READ.contains(x.method)).toList(); if (!w.isEmpty()) l = w;
         for (Exchange x : l) if (x.isHeld()) return x;
         for (Exchange x : l) if (x.status >= 400) return x;
@@ -505,17 +505,18 @@ class Crawl {
         context.onRequestFailed(r -> { if (r.resourceType().matches("xhr|fetch|document") && Guard.apiScope(r.url(), cfg) && !isAsset(r.url()) && !isPolling(r.url())) state.lost = r; });
     }
     /** 진입 판정 중에는 열려던 화면이 아니라 지금 보이는 화면으로 적는다. 다른 화면으로 넘어가면 그 화면이 부른 요청이라서다 */
-    private String[] now() { return new String[]{judging && isHttp(page.url()) ? pageKey(page.url()) : state.page, state.action, String.valueOf(System.currentTimeMillis())}; }
-    /** 로그인 단추를 눌러 나간 요청은 로그인 화면의 login 으로 적는다 */
+    private String[] now() { return new String[]{judging && isHttp(page.url()) ? pageKey(page.url()) : state.page, state.action, String.valueOf(System.currentTimeMillis()), state.action, state.page}; }
+    /** 요청이 나갈 때 떠 있던 화면으로 적는다. 누른 뒤 다른 화면으로 넘어갔으면 그 화면의 진입이고, 로그인 단추를 눌러 나간 요청은 로그인 화면의 login 이다 (3.5.2) */
     private String[] now(Request r) {
-        String[] n = now(); String at = Guard.who(context).login && !READ.contains(r.method()) ? or(() -> r.frame().page().url(), "") : "";
-        if (isHttp(at) && cfg.loginPages.stream().anyMatch(p -> pageKey(p.url()).equals(pageKey(at)))) { n[0] = pageKey(at); n[1] = "login"; }
+        String[] n = now(); boolean login = Guard.who(context).login, open = or(r::isNavigationRequest, false); String from = or(() -> r.frame().page().url(), ""), at = open ? r.url() : from;
+        if (isHttp(at) && inScope(at, cfg.scope) && (login || n[0] == null || !open && !ScreenAccess.same(ScreenAccess.of(at), ScreenAccess.template(n[0])))) { if (login || n[0] != null || n[1] == null) n[1] = "load"; n[0] = pageKey(at); }
+        if (login && !READ.contains(r.method()) && isHttp(from) && cfg.loginPages.stream().anyMatch(p -> pageKey(p.url()).equals(pageKey(from)))) { n[0] = pageKey(from); n[1] = "login"; }
         return n;
     }
     Exchange exchange(Request req, Response res, String body) {
         Exchange x = new Exchange();
-        String[] st = stamps.getOrDefault(req, now());
-        x.role = role.name; x.page = st[0]; x.action = st[1]; x.method = req.method(); x.url = req.url(); x.resourceType = req.resourceType();
+        String[] st = stamps.getOrDefault(req, now(req));
+        x.role = role.name; x.page = st[0]; x.action = st[1]; x.did = st[3]; x.method = req.method(); x.url = req.url(); x.resourceType = req.resourceType();
         x.reqHeaders = new LinkedHashMap<>(or(req::allHeaders, req.headers())); x.postData = bodyOf(req); x.ts = System.currentTimeMillis();
         if (res != null) {
             x.status = res.status(); x.resHeaders = new LinkedHashMap<>(or(res::allHeaders, res.headers())); x.resBody = truncate(body, MAX_BODY);
@@ -598,7 +599,7 @@ class Crawl {
     /** 화면을 열 때 그 화면의 주인공을 못 찾았는가: 화면 주소의 번호로 끝나는 API 가 404 이거나, 화면 주소와 똑같은 API 가 실패한 경우 */
     private boolean missing(Request req, int st) {
         String[] at = stamps.get(req);
-        if (at == null || !at[1].equals("load") || !Objects.equals(at[0], state.page)) return false;
+        if (at == null || !at[3].equals("load") || !Objects.equals(at[4], state.page)) return false;
         String api = U.of(req.url()).pathname, here = U.of(page.url()).pathname, last = api.substring(api.lastIndexOf('/') + 1);
         if (api.equals((cfg.apiPrefix == null ? "" : cfg.apiPrefix) + here) && !here.equals("/")) return true;
         return st == 404 && !templSegment(last).equals(last) && Arrays.asList(here.split("/")).contains(last);
@@ -633,8 +634,8 @@ class Crawl {
         sink.add(x);
     }
     Exchange exchangeHeld(Request req, String why) {
-        Exchange x = new Exchange();
-        x.role = role.name; x.page = state.page; x.action = state.action; x.method = req.method(); x.url = req.url(); x.resourceType = req.resourceType();
+        Exchange x = new Exchange(); String[] st = stamps.getOrDefault(req, now(req));
+        x.role = role.name; x.page = st[0]; x.action = st[1]; x.did = st[3]; x.method = req.method(); x.url = req.url(); x.resourceType = req.resourceType();
         x.reqHeaders = new LinkedHashMap<>(or(req::allHeaders, req.headers())); x.postData = bodyOf(req); x.held = true; x.blockReason = why; x.ts = System.currentTimeMillis();
         return x;
     }
@@ -1224,7 +1225,7 @@ class Crawl {
             String before = domSig(); int pop0 = popupLayers(), writes0 = state.writes.size(), w0 = writes0 + state.held;
             lastClick = next; lastHeldDel = state.heldDelete; lastTrail = new ArrayList<>(trail);
             String label = next.text.isEmpty() ? next.sig.split("\\|")[0] : next.text;
-            state.action = "click:" + label;
+            state.action = (next.inForm && next.type.equals("submit") ? "submit:" : "click:") + label; // 폼의 제출 버튼은 클릭이 아니라 제출이다
             if (DEBUG) log("[debug] click " + next.sig + " (trail=" + trail.size() + ")");
             click(next, 2500);
             settle(page);

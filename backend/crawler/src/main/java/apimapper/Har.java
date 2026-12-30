@@ -60,6 +60,7 @@ final class Har {
         Har h = OPEN.remove(c);
         if (h == null) { ok(c::close); return; }
         ok(() -> c.waitForCondition(h.open::isEmpty, new BrowserContext.WaitForConditionOptions().setTimeout(WAIT_MS)));
+        for (Page p : c.pages()) ok(p::close); // 탭이 열린 채로 HAR 를 저장하면 1분 넘게 멈추는 일이 있다
         try { c.close(); } catch (RuntimeException e) { h.failed(e); }
         h.finish();
     }

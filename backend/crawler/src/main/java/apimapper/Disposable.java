@@ -82,10 +82,10 @@ final class Disposable {
         acct = new Cfg.Role(); acct.name = "disposable"; acct.disposable = true;
         acct.level = cfg.roles.stream().filter(r -> r.username != null).mapToInt(r -> r.level).min().orElse(1);
         acct.username = "apimapper-" + stamp + "@" + dom; acct.password = "Am-" + stamp + "-Lab9!"; Mask.add(acct.password);
-        Crawl c = session(); c.state.page = c.state.action = "signup";
+        Crawl c = session(); c.state.page = "signup"; c.state.action = "load";
         Page page = c.context.newPage(); boolean ok = false;
         if (findSignup(page)) {
-            c.state.page = U.of(page.url()).pathname;
+            c.state.page = Crawl.pageKey(page.url());
             if (cfg.crawl.screenshots) {
                 still(page, Crawl.READY_MS);
                 Crawl.shot(page, cfg, screens, acct.name, "signup", "signup");
@@ -93,7 +93,7 @@ final class Disposable {
             }
             for (int v = 0; v < 2 && !ok; v++) {
                 fill(page, v);
-                int mark = c.state.writes.size();
+                int mark = c.state.writes.size(); c.state.action = "submit:signup";
                 Locator b = page.locator("button[type=submit]:visible, input[type=submit]:visible").first();
                 if (cnt(b) > 0) ok(() -> b.click(Crawl.co(5000))); else ok(() -> page.locator("input[type=password]:visible").last().press("Enter"));
                 settle(page, 5000); sleep(page, 800);
@@ -133,7 +133,7 @@ final class Disposable {
         int n = 0; Set<String> seen = new HashSet<>();
         for (Deferred x : self) {
             if (!seen.add(Crawl.classOf(x.sig))) continue;
-            Crawl c = session(); c.state.page = x.page; c.state.action = "self-destroy:" + x.text;
+            Crawl c = session(); c.state.page = x.page; c.state.action = "load";
             Auth.Result a = Auth.login(c.context, cfg, acct);
             if (!a.ok()) { Har.close(c.context); break; }
             Guard.who(c.context).selfDestroy = true;
@@ -142,6 +142,7 @@ final class Disposable {
             go(page, x.url);
             Locator t = page.locator("button:visible, a:visible, [role=button]:visible, [role=menuitem]:visible, [role=tab]:visible").filter(new Locator.FilterOptions().setHasText(x.text)).first();
             if (cnt(t) > 0) {
+                c.state.action = "self-destroy:" + x.text;
                 ok(() -> t.click(Crawl.co(2500))); settle(page, 5000); sleep(page, 500);
                 // 여러 단계 흐름: 탭 → 폼(현재 비밀번호 + 동의) → 확인 모달. 쓰기 요청이 나갈 때까지 최대 4단계
                 for (int step = 0; step < 4 && c.state.writes.stream().allMatch(w -> w.url.contains("refresh")); step++) {

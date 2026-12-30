@@ -73,7 +73,7 @@ final class Destructive extends Crawl {
         return skip < o.size() ? o.get(skip) : null;
     }
     private boolean press(String url, String pageName, String cls, List<String> prelude, String ctx, Boolean inHeader, int skip) {
-        state.page = pageName;
+        state.page = pageName; state.action = "load";
         openFresh(page, url, 30000); settle(page, 4000);
         List<Item> items = marks();
         Item target = pick(items, cls, ctx, inHeader, skip);
@@ -107,7 +107,7 @@ final class Destructive extends Crawl {
     }
     /** 목록 행 안 select(등급 등) 변경: 다른 값을 고르고, 확인창이 뜨면 확인, 아니면 같은 행의 저장 버튼 */
     private boolean pressSelect(Deferred d) {
-        state.page = d.page;
+        state.page = d.page; state.action = "load";
         open(page, d.url); settle(page, 4000);
         ok(() -> page.evaluate(js("markSelects")));
         Locator loc = page.locator("[data-am-sel=\"" + d.selIndex + "\"]").first();
