@@ -62,6 +62,7 @@ public final class Main {
         exchanges = new ArrayList<>(readJson(f("03-exchanges.json"), XS, List.of()).stream().filter(x -> roleFilter != null && !roleFilter.contains(x.role)).toList());
         crawls = new ArrayList<>(readJson(f("03-crawls.json"), CS, List.of()).stream().filter(c -> roleFilter != null && !roleFilter.contains(c.role)).toList());
         oldForms = readJson(f("forms.json"), new TypeReference<List<FormLog>>() {}, List.of()).stream().filter(x -> roleFilter != null && !roleFilter.contains(x.role)).toList();
+        Har.begin(cfg, r -> roleFilter == null || roleFilter.contains(r));
         cfg.store = ValueStore.from(exchanges); // 모든 권한이 공유하는 값 저장소
         cfg.paramRoutes = disc.candidates.stream().filter(c -> c.kind.equals("route") && c.path.matches(".*/:[A-Za-z].*")).map(c -> c.path).toList();
         log("[crawl] 파라미터 라우트 " + cfg.paramRoutes.size() + "개 (시나리오 깊이 " + cfg.crawl.scenarioDepth + ")");
@@ -190,7 +191,7 @@ public final class Main {
             crawl(df.discovered, df.katana);
         } else {
             fp = M.readValue(f("01-fingerprint.json").toFile(), Fp.class); df = M.readValue(f("02-discovered.json").toFile(), DiscFile.class);
-            exchanges = readJson(f("03-exchanges.json"), XS, List.of()); crawls = readJson(f("03-crawls.json"), CS, List.of()); oldForms = readJson(f("forms.json"), new TypeReference<List<FormLog>>() {}, List.of());
+            exchanges = readJson(f("03-exchanges.json"), XS, List.of()); crawls = readJson(f("03-crawls.json"), CS, List.of()); oldForms = readJson(f("forms.json"), new TypeReference<List<FormLog>>() {}, List.of()); Har.begin(cfg, r -> false);
         }
         if ("crawl".equals(only)) { Progress.done(Map.of("seconds", sec(t0))); return; }
         List<Cfg.Role> roles = new ArrayList<>(cfg.roles);

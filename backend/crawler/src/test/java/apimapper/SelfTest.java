@@ -7,7 +7,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/** 자체 점검: 보내도 되는 요청인지, 비밀번호 가리기, 바뀐 버튼 찾기, 범위 밖 리다이렉트 차단, 늦은 응답의 동작 기록, 공개 API 문서 찾기, 역할별 화면 진입 판정, 화면 사진, 폼 제출. 실행: java -cp ... apimapper.SelfTest */
+/** 자체 점검: 보내도 되는 요청인지, 비밀번호 가리기, 바뀐 버튼 찾기, 범위 밖 리다이렉트 차단, 늦은 응답의 동작 기록, 공개 API 문서 찾기, 역할별 화면 진입 판정, 화면 사진, 폼 제출, HAR 저장. 실행: java -cp ... apimapper.SelfTest */
 public class SelfTest {
     static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError(a + " != " + b); }
     static String sim(List<String> items, String t, boolean last) {
@@ -368,6 +368,45 @@ public class SelfTest {
         System.out.println("ok 401 이나 500 이 먼저 와도 다른 주소로 확인");
     }
 
+    /** 역할마다 HAR 원문 저장: 요청 수 비교, 비밀번호 가리기, 잘린 본문, 순서, 저장 실패 */
+    static void har() throws Exception {
+        String pw = "Har#Pass-77&x"; Mask.add(pw); byte[] png = ("\u0089PNG\u00ff\u0000" + pw + "\u00fe").getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+        var s = srv(x -> {
+            String p = x.getRequestURI().getPath(); x.getRequestBody().readAllBytes(); if (p.equals("/api/slow")) Util.nap(1200);
+            x.getResponseHeaders().add("content-type", p.startsWith("/api") ? "application/json" : p.equals("/a.png") ? "image/png" : "text/html; charset=utf-8");
+            if (p.equals("/a.png")) { x.sendResponseHeaders(200, png.length); x.getResponseBody().write(png); x.close(); return; }
+            send(x, 200, p.equals("/api/me") ? "{\"password\":\"다른값\",\"memo\":\"" + pw + "\"}" : p.equals("/api/big") ? "가".repeat(330) + pw + "b".repeat(2000) : p.startsWith("/api") ? "{\"slow\":1}" : "<h1>x</h1>");
+        });
+        java.nio.file.Path out = java.nio.file.Files.createTempDirectory("har"); Cfg c = new Cfg(); c.out = out; c.target = "http://127.0.0.1:" + s.getAddress().getPort() + "/"; c.scope = List.of("127.0.0.1"); c.exemptRx = Util.rx("login|refresh"); Guard.active = c;
+        var a = new Cfg.Role(); a.name = "staff#21"; var b = new Cfg.Role(); b.name = "lead/22"; c.roles.addAll(List.of(a, b)); eq(Har.folder(c, "lead/22").getFileName().toString(), "lead_22"); eq(Har.folder(c, "..").getFileName().toString(), "_");
+        java.util.function.Supplier<Map<String, Model.HarCheck>> rows = () -> { Map<String, Model.HarCheck> m = new HashMap<>(); for (var r : Util.readJson(out.resolve("har-check.json"), new com.fasterxml.jackson.core.type.TypeReference<List<Model.HarCheck>>() {}, List.of())) m.put(r.role, r); return m; };
+        java.util.function.BiConsumer<Browser, Object[]> visit = (br, v) -> { // 역할, 화면에서 부를 코드
+            var k = Har.open(br, c, (Cfg.Role) v[0]); var w = Util.scopeGuard(k, c); w.role = (Cfg.Role) v[0]; var p = k.newPage(); p.navigate(c.target + "home"); p.evaluate((String) v[1]); Har.close(k);
+        };
+        int max = Har.maxBody; Har.maxBody = 1000; Har.begin(c, r -> true);
+        try (var z = new Util.Session(c)) {
+            visit.accept(z.browser, new Object[]{a, "async (pw) => { await fetch('/api/me?password=abc'); await fetch('/api/big'); await fetch('/a.png'); await fetch('/api/login', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'user=u1&pwd=zzz' }); fetch('/api/slow'); }"});
+            var har = Util.M.readTree(out.resolve("har/staff#21/1.har").toFile()).path("log").path("entries"); Map<String, com.fasterxml.jackson.databind.JsonNode> by = new HashMap<>(); har.forEach(e -> by.put(U.of(e.path("request").path("url").asText()).pathname, e));
+            java.util.function.Function<String, byte[]> body = u -> { try { return java.nio.file.Files.readAllBytes(out.resolve("har/staff#21").resolve(by.get(u).path("response").path("content").path("_file").asText())); } catch (Exception e) { throw new RuntimeException(e); } };
+            eq(rows.get().get("staff#21").harCount, 6); eq(rows.get().get("staff#21").eventCount, 6); eq(rows.get().get("staff#21").missing.size(), 0);
+            eq(new String(body.apply("/api/slow"), "UTF-8"), "{\"slow\":1}"); // 닫기 전에 늦은 응답까지 기다린다
+            eq(new String(body.apply("/api/me"), "UTF-8"), "{\"password\":\"" + Mask.tag(3) + "\",\"memo\":\"" + Mask.tag(13) + "\"}"); eq(by.get("/api/me").path("request").path("url").asText().endsWith("password=" + Mask.tag(3)), true); eq(by.get("/api/me").path("request").path("queryString").get(0).path("value").asText(), Mask.tag(3));
+            byte[] big = body.apply("/api/big"); eq(big.length, 1000); eq(new String(big, "UTF-8").startsWith("가".repeat(330) + "[가림"), true); // 잘린 자리에 걸친 비밀번호
+            var bc = by.get("/api/big").path("response").path("content"); eq(bc.path("_truncated").asBoolean(), true); eq(bc.path("size").asInt(), 990 + 13 + 2000); eq(by.get("/api/me").path("response").path("content").has("_truncated"), false);
+            byte[] im = body.apply("/a.png"); eq(im[0], png[0]); eq(im[4], png[4]); eq(im[im.length - 1], png[png.length - 1]); eq(im.length, 7 + Mask.tag(13).getBytes("UTF-8").length); // 그림의 나머지 바이트는 그대로
+            for (var q : by.get("/api/login").path("request").path("postData").path("params")) eq(q.path("value").asText(), q.path("name").asText().equals("pwd") ? Mask.tag(3) : "u1");
+            c.crawl.readOnly = true; visit.accept(z.browser, new Object[]{a, "() => fetch('/api/docs', { method: 'POST', body: '{}' }).catch(() => {})"}); c.crawl.readOnly = false; // 막은 요청도 양쪽에 센다
+            eq(java.nio.file.Files.exists(out.resolve("har/staff#21/2.har")), true); eq(rows.get().get("staff#21").harCount, 8); eq(rows.get().get("staff#21").eventCount, 8);
+            java.nio.file.Files.writeString(out.resolve("har/lead_22"), "x"); visit.accept(z.browser, new Object[]{b, "() => fetch('/api/x')"}); // 폴더를 만들 수 없어도 실행은 이어 간다
+            var bad = rows.get().get("lead/22"); eq(bad.harCount, 0); eq(bad.eventCount, 2); eq(bad.missing.size(), 2); eq(bad.missing.get(0).reason.startsWith("HAR를 저장하지 못함"), true); eq(bad.missing.get(1).url, c.target + "api/x");
+            Har.begin(c, r -> r.equals("staff#21")); eq(java.nio.file.Files.exists(out.resolve("har/staff#21")), false); visit.accept(z.browser, new Object[]{a, "() => 1"}); // 다시 돌린 역할만 새로 센다
+            eq(rows.get().get("staff#21").harCount, 1); eq(rows.get().get("lead/22").eventCount, 2);
+        }
+        try (var w = java.nio.file.Files.walk(out)) { for (var p : w.sorted(Comparator.reverseOrder()).toList()) { if (java.nio.file.Files.isRegularFile(p)) eq(new String(java.nio.file.Files.readAllBytes(p), java.nio.charset.StandardCharsets.ISO_8859_1).contains(pw), false); eq(p.toString().endsWith(".part"), false); java.nio.file.Files.delete(p); } }
+        Har.maxBody = max; Guard.active = null; s.stop(0);
+        System.out.println("ok 역할별 HAR 저장과 요청 수 비교");
+    }
+
     /** 폼 제출: 직접 만든 드롭다운, 오류가 가리킨 칸만 고치기, 세 번까지, 이유 기록, 안전 모드 */
     static void forms(boolean readOnly) throws Exception {
         List<String> calls = Collections.synchronizedList(new ArrayList<>());
@@ -495,7 +534,7 @@ public class SelfTest {
         mask();
         stack();
         docs(); access(); shots();
-        replay(); safe(true); safe(false); forms(true); forms(false); screens("/login"); screens("/signin");
+        replay(); safe(true); safe(false); forms(true); forms(false); har(); screens("/login"); screens("/signin");
 
         OwnersTest.run();
 
