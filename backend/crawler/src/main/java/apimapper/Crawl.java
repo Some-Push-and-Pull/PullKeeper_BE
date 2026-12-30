@@ -505,6 +505,7 @@ class Crawl {
         x.reqHeaders = new LinkedHashMap<>(or(req::allHeaders, req.headers())); x.postData = bodyOf(req); x.ts = System.currentTimeMillis();
         if (res != null) {
             x.status = res.status(); x.resHeaders = new LinkedHashMap<>(or(res::allHeaders, res.headers())); x.resBody = truncate(body, MAX_BODY);
+            var t = or(req::timing, null); if (t != null && t.startTime > 0 && t.responseEnd > 0) { x.sent = (long) t.startTime; x.done = (long) (t.startTime + t.responseEnd); }
             x.timeMs = took(req, st[2]); x.resSizeBytes = size(req, res); x.resTruncated = body != null && body.length() > MAX_BODY;
             String os = res.headers().get("x-apimapper-status"); if (os != null && os.matches("[1-9]\\d*")) x.status = Integer.parseInt(os);
         }

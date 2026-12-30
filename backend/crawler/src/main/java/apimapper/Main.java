@@ -248,6 +248,9 @@ public final class Main {
         List<Endpoint> found = Normalize.buildInventory(readJson(f("04-probe-exchanges.json"), XS, List.of())).stream().filter(e -> !keys.contains(e.key)).toList();
         found.forEach(e -> { e.probed = true; e.pages.clear(); });
         if (!found.isEmpty()) { inv = new ArrayList<>(inv); inv.addAll(found); inv.sort((a, b) -> { int c = lc(a.template, b.template); return c != 0 ? c : lc(a.method, b.method); }); }
+        List<Exchange> kept = new ArrayList<>(exchanges); kept.addAll(extra); List<Row> replayed = rp.results;
+        // 주인을 찾지 못해도 나머지 결과는 그대로 쓴다. 파일이 없으면 저장하는 쪽이 건너뛴다
+        if (!ok(() -> { var owners = Owners.find(kept, replayed); writeJson(f("resource-owners.json"), owners); log("[owners] 데이터의 주인 확정 " + owners.stream().filter(o -> o.certainty.equals(Owners.CONFIRMED)).count() + "건, 추정 " + owners.stream().filter(o -> o.certainty.equals(Owners.ESTIMATED)).count() + "건"); })) log("[owners] 데이터의 주인을 찾지 못함");
         Progress.stage("report");
         List<Issue> issues = Replay.findIssues(roles, inv, rp);
         Path report = Report.write(cfg, fp, df.discovered, df.katana, crawls, inv, rp, issues, roles, prefix);

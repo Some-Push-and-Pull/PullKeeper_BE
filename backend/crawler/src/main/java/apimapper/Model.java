@@ -9,6 +9,7 @@ public final class Model {
         public String role, page, action, method, url, resourceType, postData, resBody, blockReason;
         public Map<String, String> reqHeaders = Map.of(), resHeaders = Map.of();
         public int status; public Boolean held; public long ts;
+        /** 브라우저가 적은 보낸 시각과 응답이 끝난 시각. 모르면 0. ts 는 엔진이 기록한 시각이라 순서가 바뀔 수 있다 */ @JsonIgnore public long sent, done;
         /** 걸린 시간(밀리초), 자르기 전 응답 크기(바이트), 본문을 잘랐는지. 응답이 없으면 적지 않는다 */ public Integer timeMs, resSizeBytes; public Boolean resTruncated;
         /** 진입 판정을 하려고 연 화면의 요청. 그 역할이 쓰는 API 로 세지 않는다 */ @JsonIgnore public boolean forced;
         boolean isHeld() { return Boolean.TRUE.equals(held); }
