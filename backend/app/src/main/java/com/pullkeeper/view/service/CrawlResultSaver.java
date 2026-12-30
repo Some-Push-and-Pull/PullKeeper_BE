@@ -51,6 +51,7 @@ public class CrawlResultSaver {
 	private final EndpointParamRepository endpointParams;
 	private final EndpointRoleAccessRepository endpointRoleAccesses;
 	private final ExchangeSaver exchangeSaver;
+	private final ResourceOwnerSaver resourceOwnerSaver;
 
 	/** 계정 하나로 다시 부르거나 탐침으로 부른 결과. 근거 요청을 찾으려고 계정과 응답 코드를 함께 보관 */
 	private record Replayed(Long accountId, Integer status, AccessJudge.Access access) {
@@ -99,6 +100,7 @@ public class CrawlResultSaver {
 		Map<String, Long> endpointIds = saveEndpoints(run.getId(), found);
 		List<Exchange> exchanges = exchangeSaver.save(dir, result, roles, failedNames, screenIds, endpointIds);
 		saveAccesses(found, endpointIds, roles, failedRoles, exchanges);
+		resourceOwnerSaver.save(dir, run.getId(), roles, failedNames);
 		log.info("엔진 결과 저장 runId={} 화면={} API={} 역할={}", run.getId(), screenIds.size(), found.size(), roles.all().size());
 	}
 

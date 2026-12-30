@@ -35,6 +35,12 @@ class EngineResultReader {
 		return calls;
 	}
 
+	/** 데이터의 주인. 엔진이 만들지 못했거나 예전 결과면 파일이 없음 */
+	List<ResourceOwnerSaver.Owner> readOwners(Path dir) {
+		return Files.exists(dir.resolve("resource-owners.json"))
+				? List.of(read(dir, "resource-owners.json", ResourceOwnerSaver.Owner[].class)) : List.of();
+	}
+
 	private <T> T read(Path dir, String name, Class<T> type) {
 		try {
 			return json.readValue(Files.readString(dir.resolve(name)), type);
