@@ -124,6 +124,14 @@ public class SelfTest {
         java.nio.file.Files.writeString(cf, "{\"target\":\"http://h/\",\"crawl\":{\"readOnly\":true,\"maxPagesPerRole\":7}}");
         Cfg l = Cfg.load(cf); l.site("spa"); java.nio.file.Files.delete(cf);
         eq(l.crawl.maxPagesPerRole + " " + l.crawl.maxActionsPerRole + " " + l.crawl.maxMinutesPerRole + " " + l.crawl.readOnly + " " + l.discover.useKatana, "7 1200 25.0 true false");
+        // 종류별 설정 파일이 없거나 깨졌으면 엔진의 기본값으로 이어 간다
+        java.nio.file.Path bad = Cfg.root().resolve("profiles/site-selftest.json"); int pages = new Cfg().crawl.maxPagesPerRole;
+        try {
+            for (String b : new String[]{null, "", "{\"crawl\":", "{\"crawl\":{\"maxPagesPerRole\":9},\"discover\":{\"jsBundles\":\"x\"}}"}) {
+                if (b != null) java.nio.file.Files.writeString(bad, b);
+                Cfg d = new Cfg(); boolean js = d.discover.jsBundles; eq(d.site("selftest"), false); eq(d.crawl.maxPagesPerRole, pages); eq(d.discover.jsBundles, js);
+            }
+        } finally { java.nio.file.Files.deleteIfExists(bad); }
         System.out.println("ok 사이트 종류별 수집 설정");
     }
 
@@ -293,6 +301,57 @@ public class SelfTest {
         String crawls = java.nio.file.Files.readString(c.out.resolve("03-crawls.json")); eq(crawls.contains("looks") || crawls.contains("shotAt") || crawls.contains("blank"), false);
         Guard.active = null; s.stop(0);
         System.out.println("ok 안 연 화면을 열어 진입 판정 (로그인 " + login + ")");
+    }
+
+    static String line(Model.Edge e) { return e.from + ">" + e.to + (e.viaGlobalMenu ? " 메뉴" : "") + (e.isRedirect ? " 리다이렉트" : "") + " " + e.text; }
+    static List<String> lines(List<Model.Edge> es, String role) { return es.stream().filter(e -> e.role.equals(role)).map(SelfTest::line).sorted().toList(); }
+    static void edges() throws Exception {
+        // 합치기: 메뉴는 연 화면의 절반 이상이고 3개 이상일 때만
+        var O = ScreenAccess.Kind.OPEN; Cfg m = new Cfg(); m.target = "http://h/"; String h = "http://h";
+        for (int[] n : new int[][]{{2, 2, 0}, {3, 6, 1}, {3, 7, 0}}) { // 링크가 있는 화면, 연 화면, 메뉴인지
+            var ls = new ArrayList<ScreenAccess.Look>(List.of(look("/to", O))); for (int i = 0; i < n[1]; i++) ls.add(look("/p" + (char) ('a' + i), O));
+            var one = seen("a", ls.toArray(ScreenAccess.Look[]::new)); for (int i = 0; i < n[1]; i++) one.linkScreens.add("/p" + (char) ('a' + i));
+            for (int i = 0; i < n[0]; i++) one.moves.add(Edges.move(h + "/p" + (char) ('a' + i), h + "/to", " 가는\n 곳 ", true));
+            var es = Edges.rows(m, List.of("a"), List.of(one), ScreenAccess.rows(List.of("a"), List.of(one), List.of()), List.of());
+            eq(es.size(), n[0]); eq(es.stream().allMatch(e -> e.viaGlobalMenu == (n[2] == 1) && e.text.equals("가는 곳")), true);
+            var idle = new Model.Summary(); idle.role = "a"; idle.ok = true; eq(Edges.rows(m, List.of("a"), List.of(idle), ScreenAccess.rows(List.of("a"), List.of(one), List.of()), es).size(), n[0]); // 다시 돌지 않은 역할은 지난 결과를 둔다
+        }
+
+        // 실제 화면에서 모으기
+        var s = srv(x -> {
+            String p = x.getRequestURI().getPath(), to = null; boolean in = String.valueOf(x.getRequestHeaders().getFirst("cookie")).contains("token="); int st = 200;
+            x.getResponseHeaders().add("content-type", "text/html; charset=utf-8");
+            String nav = "<nav><a href=/>홈</a> <a href=/docs>글</a> <a href=/team>팀</a></nav>", b = nav + "<h1>" + p + "</h1><p>이 화면의 내용</p>";
+            if (p.equals("/")) b += "<a href=/me>내 정보</a> <a href=/ops>관리</a> <a href=/old>예전 팀</a> <a href=/none>없는 곳</a> <a href=http://other.test/>밖</a> <a href=/secret style='display:none'>숨김</a> <a href=#x>아래로</a>";
+            else if (p.equals("/docs")) b += "<a href=/docs/1>첫 글</a> <a href=/docs/2>둘째 글</a> <button onclick=\"location.href='/write'\">글쓰기</button>";
+            else if (p.equals("/login")) {
+                if (x.getRequestMethod().equals("POST")) { x.getResponseHeaders().add("set-cookie", "token=1; Path=/"); to = "/"; }
+                else b = "<form method=post action=/login><input name=user><input type=password name=pw><button type=submit>로그인</button></form>";
+            } else if (p.equals("/old")) to = "/team";
+            else if (p.equals("/me") && !in) to = "/login";
+            else if (p.equals("/ops")) { if (in) st = 403; else to = "/login"; }
+            else if (!Set.of("/team", "/me", "/write", "/secret", "/docs/1", "/docs/2").contains(p)) { st = 404; b = "<p>찾을 수 없음</p>"; }
+            if (to != null) { x.getResponseHeaders().add("location", to); send(x, 302, ""); } else send(x, st, b);
+        });
+        Cfg c = new Cfg(); c.target = "http://127.0.0.1:" + s.getAddress().getPort() + "/"; c.scope = List.of("127.0.0.1"); c.crawl.readOnly = true; c.crawl.dummyEmail = "a@b.c"; c.crawl.dummyEmails = List.of("a@b.c"); c.crawl.screenshots = false;
+        c.out = java.nio.file.Files.createTempDirectory("edges"); c.DENIED = c.SUBMIT = c.CANCEL = c.EXIT = Util.rx("(?!)"); c.exemptRx = Util.rx("login"); c.login.url = "/login"; Guard.active = c;
+        for (String n : List.of("anon", "staff")) { var r = new Cfg.Role(); r.name = n; if (!n.equals("anon")) { r.username = n; r.password = "pw-" + n + "-123"; } c.roles.add(r); }
+        Main.cfg = c; Main.exchanges = new ArrayList<>(); Main.crawls = new ArrayList<>();
+        var js = c.roles.stream().map(r -> CompletableFuture.supplyAsync(() -> { try (var b = new Util.Session(c)) { return new Crawl(c, r, new ArrayList<>()).run(b.browser, List.of()); } })).toList();
+        js.forEach(j -> Main.crawls.add(j.join())); Main.openRest(c.roles);
+        List<Model.Edge> got = Util.readJson(c.out.resolve("screen-edges.json"), new com.fasterxml.jackson.core.type.TypeReference<>() {}, List.of());
+        List<String> same = List.of("/>/team 예전 팀", "/docs>/docs/{id} 첫 글", "/docs>/write 글쓰기");
+        for (String r : List.of("anon", "staff")) {
+            var plain = lines(got, r).stream().filter(x -> !x.contains(" 메뉴") && !x.contains(" 리다이렉트")).toList(); eq(plain.containsAll(same), true);
+            eq(plain.stream().filter(x -> !same.contains(x)).toList(), r.equals("staff") ? List.of("/>/me 내 정보") : List.of());
+            for (String f : List.of("/", "/docs", "/team", "/docs/{id}", "/write")) for (String[] t : new String[][]{{"/", "홈"}, {"/docs", "글"}, {"/team", "팀"}}) if (!f.equals(t[0])) eq(r + f + t[0] + lines(got, r).contains(f + ">" + t[0] + " 메뉴 " + t[1]), r + f + t[0] + true);
+        }
+        eq(lines(got, "anon").stream().filter(x -> x.contains(" 리다이렉트")).toList(), List.of("/>/login 리다이렉트 내 정보")); // 내 정보와 관리는 도착이 같아 하나로 합친다
+        eq(lines(got, "staff").stream().filter(x -> x.contains(" 리다이렉트")).toList(), List.of("/>/ops 리다이렉트 관리"));
+        eq(got.stream().anyMatch(e -> (e.to + e.toUrl).matches(".*(none|secret|other|#).*")), false); // 숨은 링크로도 화면은 열지만 이동으로 적지는 않는다
+        var w = got.stream().filter(e -> e.to.equals("/write")).findFirst().get(); eq(w.fromUrl + " " + w.toUrl, c.target + "docs " + c.target + "write");
+        Guard.active = null; s.stop(0);
+        System.out.println("ok 화면 이동 관계");
     }
 
     static int rgb(java.awt.image.BufferedImage i, int x, int y) { return i.getRGB(x, y) & 0xffffff; }
@@ -580,7 +639,7 @@ public class SelfTest {
         mask();
         stack(); site();
         docs(); access(); shots();
-        replay(); safe(true); safe(false); forms(true); forms(false); har(); screens("/login"); screens("/signin");
+        replay(); safe(true); safe(false); forms(true); forms(false); har(); screens("/login"); screens("/signin"); edges();
 
         OwnersTest.run();
 
