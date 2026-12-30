@@ -170,11 +170,13 @@ public final class Util {
         }
         public void close() { ok(browser::close); ok(pw::close); }
     }
-    static Browser.NewContextOptions ctxOpts(boolean viewport) {
+    /** 화면 사진의 크기를 정하므로 모든 브라우저가 같은 창 크기를 쓴다 (3.3.3) */
+    static final int VIEW_W = 1280, VIEW_H = 800;
+    static Browser.NewContextOptions ctxOpts() {
         var o = new Browser.NewContextOptions().setIgnoreHTTPSErrors(true).setLocale("ko-KR");
         Cfg cfg = Guard.active; // 서비스 워커가 보내는 요청은 검사할 수 없다
         if (cfg != null && (cfg.crawl.readOnly || !cfg.excluded.isEmpty())) o.setServiceWorkers(ServiceWorkerPolicy.BLOCK);
-        return viewport ? o.setViewportSize(1440, 900) : o;
+        return o.setViewportSize(VIEW_W, VIEW_H);
     }
     /** 기다리는 동안에도 브라우저 이벤트(요청 기록, 요청 보류)를 처리해야 하므로 Thread.sleep 을 쓰지 않는다 */
     static void sleep(Page page, int ms) {
@@ -202,6 +204,26 @@ public final class Util {
         while (System.currentTimeMillis() - t0 < max && (!st.open.isEmpty() || System.currentTimeMillis() - Math.max(st.last, t0) < quiet)) sleep(page, 25);
         ok(() -> page.evaluate(js("settle")));
     }
+    /** 사진을 찍어도 될 때까지 기다린다: 범위 안 요청이 끝나고, 문서와 보이는 그림을 다 불렀고, 0.3초 동안 화면이 바뀌지 않는다. max 가 지나면 false */
+    static boolean still(Page page, int max) {
+        Net st = NETS.get(page.context());
+        for (long end = System.currentTimeMillis() + max, left; (left = end - System.currentTimeMillis()) > 0; ) {
+            if (st != null && !st.open.isEmpty()) { sleep(page, 25); continue; }
+            final long ms = Math.min(left, 1000);
+            Object quiet = or(() -> page.evaluate(STILL, ms), null);
+            if (quiet == null) sleep(page, 50); // 화면이 옮겨 가는 중
+            else if (Boolean.TRUE.equals(quiet) && (st == null || st.open.isEmpty())) return true;
+        }
+        return false;
+    }
+    private static final String STILL = """
+        (max) => new Promise((res) => {
+          const busy = () => document.readyState !== 'complete' || [...document.images].some((i) => !i.complete && i.loading !== 'lazy' && i.getClientRects().length);
+          let t; const cap = setTimeout(() => end(false), max), mo = new MutationObserver(wait);
+          function end(ok) { mo.disconnect(); clearTimeout(t); clearTimeout(cap); res(ok); }
+          function wait() { clearTimeout(t); t = setTimeout(() => busy() ? wait() : end(true), 300); }
+          mo.observe(document, { childList: true, subtree: true, attributes: true, characterData: true }); wait();
+        })""";
     private static final String HOP = "x-apimapper-hop";
     static Response open(Page page, String url, int timeout) {
         Response r = or(() -> page.navigate(url, new Page.NavigateOptions().setWaitUntil(com.microsoft.playwright.options.WaitUntilState.DOMCONTENTLOADED).setTimeout(timeout)), null);

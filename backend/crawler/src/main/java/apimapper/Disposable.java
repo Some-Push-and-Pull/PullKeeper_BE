@@ -16,9 +16,9 @@ final class Disposable {
     final Cfg cfg; final Browser browser; final List<Exchange> sink; Cfg.Role acct; final Set<String> selfIds = new HashSet<>(); final Map<String, String> screens = new LinkedHashMap<>();
     Disposable(Cfg cfg, Browser browser, List<Exchange> sink) { this.cfg = cfg; this.browser = browser; this.sink = sink; }
 
-    private Crawl session(boolean viewport) { // 기록만 하는 가벼운 브라우저 세션
+    private Crawl session() { // 기록만 하는 가벼운 브라우저 세션
         Crawl c = new Crawl(cfg, acct, sink);
-        c.context = browser.newContext(ctxOpts(viewport));
+        c.context = browser.newContext(ctxOpts());
         Guard.Who who = scopeGuard(c.context, cfg); who.role = acct; who.onBlocked = c::hold; who.onRedirect = c::holdRedirect; who.selfIds.addAll(selfIds); c.stamp();
         c.context.onRequestFinished(req -> {
             try {
@@ -82,11 +82,12 @@ final class Disposable {
         acct = new Cfg.Role(); acct.name = "disposable"; acct.disposable = true;
         acct.level = cfg.roles.stream().filter(r -> r.username != null).mapToInt(r -> r.level).min().orElse(1);
         acct.username = "apimapper-" + stamp + "@" + dom; acct.password = "Am-" + stamp + "-Lab9!"; Mask.add(acct.password);
-        Crawl c = session(false); c.state.page = c.state.action = "signup";
+        Crawl c = session(); c.state.page = c.state.action = "signup";
         Page page = c.context.newPage(); boolean ok = false;
         if (findSignup(page)) {
             c.state.page = U.of(page.url()).pathname;
             if (cfg.crawl.screenshots) {
+                still(page, Crawl.READY_MS);
                 Crawl.shot(page, cfg, screens, acct.name, "signup", "signup");
                 if (!c.state.page.equals("/") && screens.containsKey("signup")) screens.put(c.state.page, screens.get("signup"));
             }
@@ -132,7 +133,7 @@ final class Disposable {
         int n = 0; Set<String> seen = new HashSet<>();
         for (Deferred x : self) {
             if (!seen.add(Crawl.classOf(x.sig))) continue;
-            Crawl c = session(true); c.state.page = x.page; c.state.action = "self-destroy:" + x.text;
+            Crawl c = session(); c.state.page = x.page; c.state.action = "self-destroy:" + x.text;
             Auth.Result a = Auth.login(c.context, cfg, acct);
             if (!a.ok()) { ok(c.context::close); break; }
             Guard.who(c.context).selfDestroy = true;
