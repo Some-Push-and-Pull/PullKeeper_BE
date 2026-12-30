@@ -201,6 +201,10 @@ final class Guard {
             }
             return false;
         }
+        /** 그 시각보다 먼저 조회에 보인 번호인지. 도구가 넣은 제목이 붙은 것도 센다. 데이터의 주인(Owners)이 쓴다 */
+        synchronized boolean knew(String id, Spot at) {
+            return java.util.stream.Stream.of(seen, made).flatMap(m -> m.getOrDefault(id, List.of()).stream()).anyMatch(s -> s.at < at.at && s.like(at) && s.near(at));
+        }
         /** 도구가 만든 것이거나, 도구가 만든 것의 아래에 있는 것 (만든 문서의 버전, 만든 조직의 구성원) */
         synchronized boolean has(String url) { return chain(url).stream().anyMatch(e -> mine(e.getKey(), e.getValue())); }
         /** 주소의 마지막 번호를 도구가 만든 같은 종류의 번호로 바꾼 주소들 */
