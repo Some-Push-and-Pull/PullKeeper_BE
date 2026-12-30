@@ -52,6 +52,11 @@ final class RunRoles {
 		return aliases.get(accountId);
 	}
 
+	/** 실행 당시 등록한 계정 수 */
+	int accountCount() {
+		return aliases.size();
+	}
+
 	/** 엔진이 스스로 가입한 일회용 계정(disposable)과 실행 당시 없던 계정은 빈 값 */
 	Optional<Role> find(String engineName) {
 		if ("disposable".equals(engineName)) {

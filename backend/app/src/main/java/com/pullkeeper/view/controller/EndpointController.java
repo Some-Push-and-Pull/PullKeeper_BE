@@ -3,8 +3,10 @@ package com.pullkeeper.view.controller;
 import com.pullkeeper.auth.entity.User;
 import com.pullkeeper.auth.security.CurrentUser;
 import com.pullkeeper.common.response.ApiResponse;
+import com.pullkeeper.view.dto.EndpointComparisonResponse;
 import com.pullkeeper.view.dto.EndpointDetailResponse;
 import com.pullkeeper.view.dto.EndpointListResponse;
+import com.pullkeeper.view.service.EndpointComparisonService;
 import com.pullkeeper.view.service.EndpointDetailService;
 import com.pullkeeper.view.service.EndpointListService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -22,6 +24,7 @@ public class EndpointController {
 
 	private final EndpointListService endpointListService;
 	private final EndpointDetailService endpointDetailService;
+	private final EndpointComparisonService endpointComparisonService;
 
 	@Operation(summary = "VIEW-007 API 목록과 역할별 호출 가능 여부")
 	@GetMapping("/crawl-runs/{runId}/endpoints")
@@ -34,5 +37,12 @@ public class EndpointController {
 	public ApiResponse<EndpointDetailResponse> get(@CurrentUser User me, @PathVariable Long endpointId,
 			@RequestParam Long roleId) {
 		return ApiResponse.ok(endpointDetailService.get(endpointId, roleId, me.getId()));
+	}
+
+	@Operation(summary = "VIEW-009 본인과 타인 데이터로 부른 결과 비교", description = "대상 웹에 요청을 새로 보내지 않고 구조 파악 때 받은 응답만 사용")
+	@GetMapping("/endpoints/{endpointId}/comparisons")
+	public ApiResponse<EndpointComparisonResponse> compare(@CurrentUser User me, @PathVariable Long endpointId,
+			@RequestParam Long roleId) {
+		return ApiResponse.ok(endpointComparisonService.get(endpointId, roleId, me.getId()));
 	}
 }
