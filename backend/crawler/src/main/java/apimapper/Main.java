@@ -151,7 +151,10 @@ public final class Main {
     static void saveAccess() {
         List<Access> rows = ScreenAccess.rows(cfg.roles.stream().map(r -> r.name).toList(), crawls, readJson(f("screen-access.json"), new TypeReference<List<Access>>() {}, List.of()));
         writeJson(f("screen-access.json"), rows);
+        List<Edge> edges = Edges.rows(cfg, cfg.roles.stream().map(r -> r.name).toList(), crawls, rows, readJson(f("screen-edges.json"), new TypeReference<List<Edge>>() {}, List.of()));
+        writeJson(f("screen-edges.json"), edges);
         log("[access] 역할별 화면 진입 " + rows.size() + "칸: " + rows.stream().collect(Collectors.groupingBy(a -> a.access, TreeMap::new, Collectors.counting())));
+        log("[edges] 화면 이동 " + edges.size() + "개 (메뉴 " + edges.stream().filter(e -> e.viaGlobalMenu).count() + ", 리다이렉트 " + edges.stream().filter(e -> e.isRedirect).count() + ")");
     }
     /** API 로 세지 않는 것: 진입 판정을 하려고 연 화면의 요청(세면 권한 의심 표시가 사라진다), 열려다 막은 화면 이동 */
     static List<Exchange> used(List<Exchange> xs) { return xs.stream().filter(x -> !x.forced && !x.heldPage()).toList(); }
@@ -182,7 +185,7 @@ public final class Main {
         Fp fp; DiscFile df;
         if (only == null || only.equals("crawl")) {
             Progress.stage("fingerprint");
-            fp = Discover.fingerprint(cfg); cfg.site(fp.appliedProfile);
+            fp = Discover.fingerprint(cfg); if (!cfg.site(fp.appliedProfile)) fp.appliedProfile = null;
             Progress.stage("discover");
             df = new DiscFile();
             df.discovered = Discover.scanBundles(cfg, fp);

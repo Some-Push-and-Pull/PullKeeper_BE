@@ -104,9 +104,18 @@ public class Cfg implements Cloneable {
     }
     /** 종류별 설정에서 바꿀 수 있는 값. 안전 모드 같은 값은 여기서 바뀌지 않는다 */
     private static final Map<String, List<String>> SITE = Map.of("crawl", List.of("maxPagesPerRole", "maxActionsPerRole", "maxMinutesPerRole", "maxClicksPerPage"), "discover", List.of("jsBundles", "useKatana"));
-    /** 고른 종류의 수집 설정을 적용한다. 설정 파일에 직접 적은 값은 그대로 둔다 */
-    void site(String name) throws java.io.IOException {
+    /** 고른 종류의 수집 설정을 적용한다. 설정 파일에 직접 적은 값은 그대로 둔다. 읽지 못하면 엔진의 기본값으로 이어 가고 false */
+    boolean site(String name) {
+        Crawl c0 = crawl.copy(); boolean js = discover.jsBundles, kat = discover.useKatana;
+        try { apply(name); return true; } catch (java.io.IOException e) {
+            crawl = c0; discover.jsBundles = js; discover.useKatana = kat;
+            Util.log("[profile] " + name + " 설정 파일을 읽지 못해 엔진의 기본값으로 진행: 화면 " + crawl.maxPagesPerRole + ", 동작 " + crawl.maxActionsPerRole + ", " + crawl.maxMinutesPerRole + "분 (" + Util.cut(String.valueOf(e.getMessage()).replaceAll("\\s+", " "), 200) + ")");
+            return false;
+        }
+    }
+    private void apply(String name) throws java.io.IOException {
         JsonNode s = Util.M.readTree(root().resolve("profiles/site-" + name + ".json").toFile());
+        if (!s.isObject()) throw new java.io.IOException("설정 파일이 비어 있거나 형식이 다름");
         for (var e : SITE.entrySet()) {
             var o = Util.M.createObjectNode();
             for (String k : e.getValue()) if (s.path(e.getKey()).has(k) && !given.path(e.getKey()).has(k)) o.set(k, s.path(e.getKey()).get(k));
