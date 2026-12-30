@@ -38,6 +38,8 @@ public final class Model {
         // 진입 판정에 쓰고 03-crawls.json 에는 적지 않는 값
         /** 경로 틀 → 주소 → 연 결과 */ @JsonIgnore public Map<String, Map<String, ScreenAccess.Look>> looks = new LinkedHashMap<>();
         /** 화면 → 캡처한 시각 */ @JsonIgnore public Map<String, String> shotAt = new LinkedHashMap<>();
+        /** 화면에서 읽은 링크와 눌러서 넘어간 이동 (3.5.3) */ @JsonIgnore public Set<Edges.Move> moves = new LinkedHashSet<>();
+        /** 링크를 읽은 화면의 경로 틀 */ @JsonIgnore public Set<String> linkScreens = new HashSet<>();
         @JsonIgnore public Blank blank;
     }
     /** 없는 주소를 연 화면의 모양 (3.1.5). status-404.json 한 줄 */
@@ -49,6 +51,9 @@ public final class Model {
     /** 역할 하나와 화면 하나의 진입 결과 (3.7.4). screen-access.json 한 줄 */
     @JsonInclude(JsonInclude.Include.ALWAYS)
     public static class Access { public String role, template, url, access; public boolean isEstimated; public String reason, redirectTo; public List<String> blockedUrls = List.of(); public String capture, capturedAt; }
+    /** 화면 이동 하나 (3.5.3). screen-edges.json 한 줄. from 과 to 는 경로 틀 */
+    @JsonInclude(JsonInclude.Include.ALWAYS)
+    public static class Edge { public String role, from, to, fromUrl, toUrl, text; public boolean viaGlobalMenu, isRedirect; }
     public static class Sample {
         public String role, page, action, url, method, postData, resBody, blockReason; public int status; public Long ts; public Integer timeMs, resSizeBytes; public Boolean resTruncated;
         public Map<String, String> reqHeaders, resHeaders; @JsonIgnore public Map<String, String> rawReqHeaders = Map.of();

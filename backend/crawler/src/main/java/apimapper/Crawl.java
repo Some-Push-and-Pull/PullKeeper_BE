@@ -144,6 +144,20 @@ class Crawl {
         List<String> h = or(() -> (List<String>) page.evaluate(js("collectLinks")), List.of());
         return h.stream().filter(x -> x.startsWith("http") && inScope(x, cfg.scope) && !isAsset(x) && !deniedUrl(x)).toList();
     }
+    /** 화면에 보이는 링크를 이동으로 적는다. 엔진은 링크를 누르지 않고 주소로 연다 (3.5.3) */
+    private void noteLinks() {
+        String at = page.url(); sum.linkScreens.add(ScreenAccess.of(at));
+        for (Object o : or(() -> (List<?>) page.evaluate(js("screenLinks")), List.of())) {
+            String to = String.valueOf(((Map<?, ?>) o).get("url"));
+            if (to.startsWith("http") && inScope(to, cfg.scope) && !isAsset(to) && !deniedUrl(to)) sum.moves.add(Edges.move(at, to, String.valueOf(((Map<?, ?>) o).get("text")), true));
+        }
+    }
+    /** 누르거나 제출해 화면이 바뀌었으면 이동으로 적는다 */
+    private void moved(String from, String text) {
+        String at = page.url();
+        if (!at.equals(from) && isHttp(at) && inScope(at, cfg.scope) && !Guard.excluded(at, cfg)) sum.moves.add(Edges.move(from, at, text, false));
+    }
+    private String acted() { return state.action.replaceFirst("^[^:]*:?", ""); }
     static String formSig(Locator l) { return or(() -> (String) l.evaluate(js("formSig")), "x"); }
 
     /** 화면을 열자마자 떠 있는 안내 창은 뒤의 클릭을 막으므로 먼저 닫는다 */
@@ -919,6 +933,7 @@ class Crawl {
             if (l.to() == null && (l.kind() == ScreenAccess.Kind.OPEN || l.kind() == ScreenAccess.Kind.DENIED || l.kind() == ScreenAccess.Kind.LOGIN || l.kind() == ScreenAccess.Kind.MISSING)) {
                 if (l.kind() == ScreenAccess.Kind.OPEN) screens.remove(key); // 막힌 주소에서 찍어 둔 것이 있으면 열린 화면으로 바꾼다
                 capture(key);
+                if (l.kind() == ScreenAccess.Kind.OPEN) noteLinks();
             }
             log("[crawl:" + role.name + "] 진입 판정: " + e.getKey() + " → " + l.kind());
             if (l.kind() == ScreenAccess.Kind.OPEN || l.kind() == ScreenAccess.Kind.LOGIN || l.kind() == ScreenAccess.Kind.BLOCKED) break;
@@ -981,6 +996,7 @@ class Crawl {
             sleep(page, 300);
             // 다른 화면으로 이동했으면 위험 동작이 아니라 화면 링크다
             String now = page.url();
+            if (!selfDestroy(it.text)) moved(here, it.text);
             if (!selfDestroy(it.text) && !now.equals(here) && inScope(now, cfg.scope) && !visited.contains(pageKey(now)) && !queue.contains(now)) queue.add(now);
         } finally {
             state.hold = state.holdDanger = state.dryRun = state.allowDanger = state.inDialog = false;
@@ -1025,7 +1041,7 @@ class Crawl {
             return;
         }
         if (hashSeeds.contains(key) && baselineScreen(url)) { shellSkips++; noteMissing(url, key); log("[crawl:" + role.name + "] 없는 화면(기준선과 같음) 건너뜀: " + key); return; }
-        note(url);
+        ScreenAccess.Kind opened = note(url).kind();
         visited.add(pageKey(here));
         state.page = pageKey(here);
         log("[crawl:" + role.name + "] page " + visited.size() + ": " + state.page + " (actions=" + actions + ", api=" + count + (state.held > 0 ? ", 보류=" + state.held : "") + ")");
@@ -1033,6 +1049,7 @@ class Crawl {
                 "budget", Map.of("pages", cfg.crawl.maxPagesPerRole, "actions", cfg.crawl.maxActionsPerRole, "minutes", cfg.crawl.maxMinutesPerRole)));
         state.pageWrites = 0;
         known.add(here); capture(state.page);
+        if (opened != ScreenAccess.Kind.MISSING && opened != ScreenAccess.Kind.FAILED) noteLinks();
         enqueueLinks(false);
         trail = new ArrayList<>();
 
@@ -1105,7 +1122,7 @@ class Crawl {
             int w0 = state.writes.size();
             fillAndSubmit(f);
             if (state.writes.size() == w0) state.needReset = true; // 쓰기 없이 끝난 폼 = 검색, 필터
-            if (!page.url().equals(here)) { landed(w0); goTo(here); }
+            if (!page.url().equals(here)) { moved(here, acted()); landed(w0); goTo(here); }
         }
     }
     /** 폼 밖에 숨어 있는 파일 입력칸 (프로필 사진처럼 고르면 바로 올라가는 것) */
@@ -1213,12 +1230,13 @@ class Crawl {
             settle(page);
             String after = page.url();
             if (!after.equals(here)) {
+                moved(here, label);
                 if (inScope(after, cfg.scope) && !visited.contains(pageKey(after))) queue.add(after);
                 landed(writes0);
                 goTo(here); state.page = pageKey(here); restoreTrail();
                 continue;
             }
-            enqueueLinks(true);
+            noteLinks(); enqueueLinks(true);
             if (!next.popup && domSig().equals(before)) continue;
             Locator dialog = topDialog();
             if (cnt(dialog) > 0) dialogOpened(here, next, dialog); else inlineChanged(here, next, label, visible, pop0, w0);
@@ -1262,7 +1280,7 @@ class Crawl {
         }
         enqueueLinks(true);
         int pw0 = state.pageWrites;
-        if (clicked.add(state.page + "|dialog|" + next.sig)) { actions++; fillDialog(dialog); }
+        if (clicked.add(state.page + "|dialog|" + next.sig)) { actions++; fillDialog(dialog); moved(here, acted()); }
         String reqs = state.writes.subList(dw0, state.writes.size()).stream().map(w -> apiKey(w.method, w.url)).distinct().sorted().collect(Collectors.joining(","));
         if (!reqs.isEmpty()) { if (shared != null && shared.reqs.equals(reqs)) shared.pages.add(state.page); else sharedDlg.put(dlgKey, new Shared(reqs, new HashSet<>(Set.of(state.page)))); }
         press("Escape"); settle(page, 800);
@@ -1299,7 +1317,7 @@ class Crawl {
             if (clicked.contains(k) || repeatedGroup(f, sig)) continue;
             clicked.add(k); actions++; submitted = true;
             fillAndSubmit(f);
-            if (!page.url().equals(here)) { goTo(here); restoreTrail(); break; }
+            if (!page.url().equals(here)) { moved(here, acted()); goTo(here); restoreTrail(); break; }
         }
         if (!submitted && page.url().equals(here)) {
             Locator foc = page.locator("input:focus, textarea:focus, [contenteditable=true]:focus").first();
