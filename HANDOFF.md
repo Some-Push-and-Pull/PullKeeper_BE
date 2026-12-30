@@ -5,7 +5,7 @@
 ## 한눈에 보기
 
 - 공통 코드, DB, 프로젝트 예시, 크롤러 실행까지 돌아간다. 나머지 모듈은 자리만 있다.
-- **로그인은 만드는 중이다.** 토큰을 확인하는 필터, 회원가입, 로그인, 토큰 다시 받기, 로그아웃, 내 정보, 아이디 찾기까지 있다. 다 만들 때까지 토큰이 없는 요청은 "개발용 회원"이 보낸 것으로 본다.
+- **로그인은 만드는 중이다.** 토큰을 확인하는 필터, 회원가입, 로그인, 토큰 다시 받기, 로그아웃, 내 정보, 아이디와 비밀번호 찾기까지 있다. 다 만들 때까지 토큰이 없는 요청은 "개발용 회원"이 보낸 것으로 본다.
 - 기준 문서는 기능명세서 v8.2, 개발 명세서 v8.3, ERD v0.16이다. 이름 PullKeeper는 아직 확정이 아니다.
 
 ## 공통 항목
@@ -36,7 +36,7 @@
 | 테이블 | ERD v0.16의 23개. V1은 ERD v0.8이고 V2가 v0.16에 맞추고 V3이 화면별 응답 코드를 더한다. 바꿀 때는 새 파일 `V4__설명.sql`을 만든다 | `backend/app/src/main/resources/db/migration` |
 | 엔티티 | 23개. 주인 모듈에 있고 다른 테이블은 번호(Long)로만 가리킨다 | 모듈마다 `entity` |
 | 비밀값 | `node scripts/init-env.mjs`가 만든다. `.env`는 올리지 않는다 | `.env.example`, `scripts` |
-| MySQL, Redis | Docker로 켠다. Redis에는 로그인 실패 횟수와 잠금, refresh token을 둔다. Redis가 꺼져 있으면 로그인이 안 된다 | `docker-compose.yml` |
+| MySQL, Redis | Docker로 켠다. Redis에는 로그인 실패 횟수와 잠금, refresh token, 비밀번호 재설정 토큰, 메일을 보낸 횟수를 둔다. Redis가 꺼져 있으면 로그인이 안 된다 | `docker-compose.yml` |
 | 메일 | `BackgroundMailer.send`로 보낸다. 응답한 뒤에 나가고, 실패해도 로그에만 남는다. 로컬에서는 Mailpit이 받아 실제로 나가지 않는다 | `common/mail` |
 | 테스트 | 임시 MySQL로 도는 테스트 6개 | `PullKeeperFlowTest` |
 
@@ -55,10 +55,10 @@
 
 | 모듈 | 있는 것 | 만들 것 | 담당 |
 |---|---|---|---|
-| 로그인 `auth` | 회원 엔티티, `@CurrentUser`, 토큰 확인 필터, 회원가입, 로그인, 토큰 다시 받기, 로그아웃 API, 임시 회원 | AUTH-005~008, 로그인, 회원가입, 아이디와 비밀번호 찾기 화면 | 정세진(서버), 황지영(화면) |
+| 로그인 `auth` | 회원 엔티티, `@CurrentUser`, 토큰 확인 필터, 회원가입, 로그인, 토큰 다시 받기, 로그아웃, 내 정보, 아이디와 비밀번호 찾기 API(AUTH-001~008), 임시 회원 | 임시 회원 제거, 아이디와 비밀번호 찾기 화면 | 정세진(서버), 황지영(화면) |
 | 프로젝트 `project` | PROJ-001~004, 006, 007, 목록과 만들기 화면. 새 기능의 본보기로 넣었다 | 나머지 PROJ, 설정과 대시보드 화면 | 정세진(서버), 황지영(화면) |
 | 구조 파악 `crawl` | CRAWL-001~003, 대기열, 엔진 실행과 중단 | 구조 파악 화면 | 구본영(서버), 황지영(화면) |
-| 결과 저장 | 화면, API, 역할별 권한 저장 (`view/service/CrawlResultSaver`), 요청과 응답, 화면이 부른 API, 탐침의 요청과 응답 저장 (`ExchangeSaver`) | 역할을 바꿔 다시 부른 응답(T93 뒤), 화면 진입 판정과 화면 이동(T12) | 이승혁 |
+| 결과 저장 | 화면, 화면 진입 판정, API, 역할별 권한 저장 (`view/service/CrawlResultSaver`), 요청과 응답, 화면이 부른 API, 탐침과 역할을 바꿔 다시 부른 요청과 응답 저장 (`ExchangeSaver`) | 화면 이동(T63 뒤) | 이승혁 |
 | API 시각화 `view` | 엔티티 12개, 오류 코드, 상단 요약, 화면 목록과 상세, 캡처 조회, 화면 이름 저장, API 목록 API (VIEW-001, 002, 004~007) | 나머지 VIEW API, 화면 지도, API 목록 | 이승혁, 정세진(서버), 박한나(지도), 정현준(API 목록) |
 | 수동 진단 `diagnosis` | 엔티티 2개, 빈 컨트롤러와 서비스 | DIAG-001~013 | 정세진(서버), 화면은 확인 필요 |
 | 자동 진단 `diagnosis` | 빈 컨트롤러와 서비스 | 기획과 테이블부터 | 미정 |
@@ -81,8 +81,7 @@
 1. **엔진을 고친 뒤 Juice Shop에서는 아직 돌려 보지 않았다.** PushMe는 엔진만 따로 전체 실행 모드로 돌려 API 101개가 모두 나왔다(1326초, 성공 응답 99개). 안전 모드와 제외 범위는 작은 확인용 웹에서만 확인했다.
 2. **PushMe가 아닌 웹에서 엔진이 멈출 수 있다.** 서버가 끄고 실패로 표시하지만 원인은 고치지 않았다. 자세한 내용은 아래 "구조 파악 엔진"에 있다.
 3. **실행이 끝나는 순간 DB가 끊기면 "진행 중"으로 남는다.** 서버를 다시 켜면 실패로 정리된다. 그때까지 그 프로젝트는 새로 실행할 수 없다.
-4. **화면에 들어갈 수 있는지는 아직 DB에 저장하지 않는다.** 화면, API, 역할별 권한, 요청과 응답은 저장되지만 화면 진입은 T12 전까지 모두 미확인(`UNKNOWN`)이다. 엔진은 `screen-access.json`에 판정을 적는다.
-5. **화면에는 자동 테스트가 없다.**
+4. **화면에는 자동 테스트가 없다.**
 
 ## 확인한 것과 못 한 것
 
@@ -136,7 +135,7 @@ cd backend
 ```
 backend/app/src/main/java/com/pullkeeper/
   common/      공통 응답, 예외 처리, 암호화, 설정
-  auth/        1장 로그인 (회원 엔티티, 회원가입, 로그인, 토큰 다시 받기, 로그아웃, 토큰 확인, 로그인한 회원 확인. 나머지 API는 담당이 만든다)
+  auth/        1장 로그인 (회원 엔티티, 회원가입, 로그인, 토큰 다시 받기, 로그아웃, 토큰 확인, 로그인한 회원 확인, 아이디와 비밀번호 찾기)
   project/     2장 프로젝트 (PROJ-001~004, 006, 007 완성. 새 기능의 본보기)
   crawl/       2.4장 구조 파악 실행 (CRAWL-001~003 완성. 화면은 없음. 결과 저장은 view에 있음)
   view/        4장 화면과 API 보기 (엔티티와 오류 코드, 결과 저장, 상단 요약, 화면 조회와 이름 저장, API 목록 VIEW-001, 002, 004~007)
@@ -195,7 +194,7 @@ java -cp crawler/target/crawler.jar com.microsoft.playwright.CLI install chromiu
 
 **남은 일**
 
-1. 결과 저장: `view/service/CrawlResultSaver`가 화면, API, 역할별 권한을, `ExchangeSaver`가 요청과 응답, 화면이 부른 API와 응답 코드, 공통 요청 표시를 저장한다. 본문은 결과 폴더의 `bodies`에 파일로 두고 DB에는 경로만 적는다. 화면 진입 판정과 화면 이동은 T12에서 더한다. 완료 표시와 마지막 성공 실행 바꾸기는 `CrawlRunRecorder.finish`가 함께 한다.
+1. 결과 저장: `view/service/CrawlResultSaver`가 화면, API, 역할별 권한을, `ExchangeSaver`가 요청과 응답, 역할을 바꿔 다시 부른 응답, 화면이 부른 API와 응답 코드, 공통 요청 표시를 저장한다. 본문은 결과 폴더의 `bodies`에 파일로 두고 DB에는 경로만 적는다. 화면 목록과 진입 판정은 `screen-access.json`에서 읽는다. 화면 이동은 T63 뒤에 더한다. 완료 표시와 마지막 성공 실행 바꾸기는 `CrawlRunRecorder.finish`가 함께 한다.
 2. 구조 파악 화면: PullKeeper_FE의 `features/crawl/CrawlPage.tsx`.
 
 **보내도 되는 요청은 `crawler`의 `Guard.java` 한 곳에서 정한다.** 브라우저, 다시 부르기, 탐침이 모두 여기를 지난다. 막은 요청은 결과 파일에 `held: true`와 `blockReason`으로 남는다.
@@ -217,6 +216,7 @@ java -cp crawler/target/crawler.jar com.microsoft.playwright.CLI install chromiu
 - **주소를 짐작해 찾은 API:** `inventory.json`에 `probed: true`로 들어간다. 요청과 응답은 `04-probe-exchanges.json`에 있지만 화면이 부른 것이 아니라 `pages`는 비어 있다. 있는 것으로 확인되면 역할별 404와 500번대 응답도 남긴다. 403만 온 것도 있는 API로 보고 남긴다. 401이나 500번대만 오면 있는지 알 수 없어 `04-replay.json`의 `probes`에 `exists: false`, `inconclusive: true`로 적는다. 그 전에 다른 번호를 넣은 주소도 불러 본다. 서버는 `04-probe-exchanges.json`에 JSON 응답이 있어 확인된 API만 저장한다 (`view/service/ProbeCalls`). 401이나 500번대만 받은 것은 저장하지 않는다.
 - **범위 밖:** 호스트 이름이 같으면 포트가 달라도 안이다. 같은 도메인의 다른 주소는 API만 보낸다. 나머지는 막고 `blockedHosts`와 결과 폴더의 `blocked-requests.json`에 남긴다. 글꼴, 스타일, 스크립트, 그림 파일은 막지 않는다.
 - **기술 스택:** `01-fingerprint.json`의 `techStack`에 이름과 근거, `versionLeaks`에 버전이 보이는 헤더, `errorPage`에 오류 페이지 응답을 적는다. 오류 페이지는 `/api/pullkeeper-not-found`를 1번 불러서 본다. 규칙은 `TechStack.java`에 있다. DB의 `tech_stack_json`에는 아직 저장하지 않는다.
+- **공개 API 문서:** `01-fingerprint.json`의 `apiDocs`에 문서 주소마다 응답 코드와 결과를 적는다. `FOUND`(문서 확보), `RESTRICTED`(접근 제한), `UNKNOWN`(확인 불가), `GRAPHQL`, `NONE`(없음) 중 하나다. 401과 403은 없는 주소의 응답 코드와 다를 때만 `RESTRICTED`다. GET으로 20번까지만 부른다. 문서에 적힌 API 주소는 `02-discovered.json`의 후보(`kind`는 `api-doc`)로 넘기고, 있는지는 다시 부르기 단계에서 확인한다. `/actuator` 아래는 문서나 자바스크립트에 적혀 있어도 `mappings` 말고는 부르지 않는다. 로그인 없이 열린 주소는 `wellKnown`에도 적는다. 규칙은 `ApiDocs.java`에 있다.
 - **비밀번호:** 파일에 쓰기 직전에 `[가림:비밀번호:길이]`로 바꾼다 (`Mask.java`). 토큰과 쿠키는 그대로 둔다.
 - **일회용 계정:** 체크한 계정이 있으면 그 계정 하나로, 없으면 새로 가입해서 비밀번호 변경, 로그아웃, 탈퇴를 실행한다. 전체 실행 모드에서만 한다. 체크한 계정은 실행한 뒤 쓸 수 없으므로 다시 등록해야 한다.
 

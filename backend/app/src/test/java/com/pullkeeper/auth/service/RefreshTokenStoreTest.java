@@ -50,6 +50,13 @@ class RefreshTokenStoreTest {
 	}
 
 	@Test
+	@DisplayName("모든 로그인을 끝낼 때는 그 회원의 번호만 보낸다")
+	void revokesAll() {
+		store.revokeAll("public-1");
+		verify(redis).execute(ArgumentMatchers.<RedisScript<String>>any(), eq(List.<String>of()), eq("public-1"));
+	}
+
+	@Test
 	@DisplayName("쓸 수 없는 토큰이면 새 토큰을 돌려주지 않는다")
 	void rejectsUnusable() {
 		assertThat(store.rotate("used-token")).isEmpty();
