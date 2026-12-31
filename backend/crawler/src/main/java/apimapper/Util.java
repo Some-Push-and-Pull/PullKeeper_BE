@@ -128,6 +128,8 @@ public final class Util {
             boolean content = name != null && name.matches("postData|resBody|bodySample|sample|url|sampleUrl") || up != null && up.matches("reqHeaders|resHeaders");
             g.writeString(content ? Mask.content(v) : Mask.text(v));
         }
+    }).addKeySerializer(String.class, new JsonSerializer<String>() { // 화면 주소처럼 이름 자리에 쓰는 글자
+        @Override public void serialize(String v, com.fasterxml.jackson.core.JsonGenerator g, SerializerProvider p) throws java.io.IOException { g.writeFieldName(Mask.text(v)); }
     }));
     static void writeJson(Path f, Object data) {
         if (data instanceof JsonNode || data instanceof List<?> l && !l.isEmpty() && l.get(0) instanceof JsonNode) data = M.convertValue(data, Object.class);

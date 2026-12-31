@@ -15,6 +15,7 @@ final class Replay {
     // 다른 권한 계정의 세션이나 계정을 망가뜨리는 경로는 재호출하지 않는다
     static final Pattern NEVER = rx("logout|signout|withdraw|unregister|password|passwd|signup|register|refresh");
     static final Pattern PRIV = rx("rank|role|admin|level|grade|perm|authori|is_?admin|owner|privilege|group");
+    private static final Pattern OBJECT = rx("\\{(id|uuid|hash|token)\\}");
     static final Set<String> ABSENT = Set.of("NOT_FOUND", "ERROR", "METHOD_NA");
     static final class AuthInfo { String authorization; Map<String, String> extra = new LinkedHashMap<>(); List<Cookie> cookies = List.of(); }
 
@@ -97,7 +98,7 @@ final class Replay {
             // GET → POST/PUT/PATCH → DELETE (먼저 지우면 뒤 검증 대상이 사라짐)
             List<Endpoint> ordered = new ArrayList<>(inv);
             ordered.sort(Comparator.comparingInt(e -> READ.contains(e.method) ? 0 : e.method.equals("DELETE") ? 2 : 1));
-            for (Endpoint ep : ordered) out.results.add(check(ep, pool));
+            for (Endpoint ep : ordered) { Row row = check(ep, pool); out.results.add(row); out.results.addAll(peers(ep, row)); }
 
             // 관찰되지 않은 후보는 GET 으로 존재 여부만 확인. 탐침은 여러 개를 동시에 보내고, 도는 중에 새 후보가 생길 수 있어 빌 때까지 돈다
             List<Cfg.Role> quick = new ArrayList<>(); if (top != null) quick.add(top);
@@ -115,7 +116,8 @@ final class Replay {
             for (ProbeRow p : out.probes) if ((p.blockReason != null || truthy(p.inconclusive)) && !known.contains(p.template)) p.recordState = "ADDRESS_ONLY";
             out.probes.sort((a, b) -> lc(a.template, b.template));
             out.results.sort((a, b) -> { int c = lc(a.template, b.template); return c != 0 ? c : lc(a.method, b.method); });
-            log("[replay] endpoints=" + out.results.size() + ", candidate probes=" + out.probes.size() + " (존재 추정 " + out.probes.stream().filter(p -> p.exists).count() + ")");
+            long peer = out.results.stream().filter(r -> truthy(r.peer)).count();
+            log("[replay] endpoints=" + (out.results.size() - peer) + ", 같은 직급의 주소=" + peer + ", candidate probes=" + out.probes.size() + " (존재 추정 " + out.probes.stream().filter(p -> p.exists).count() + ")");
             return out;
         } finally { pool.shutdownNow(); }
     }
@@ -139,11 +141,7 @@ final class Replay {
         Map<String, Cell> cells = new ConcurrentHashMap<>();
         java.util.function.Consumer<Cfg.Role> one = role -> {
             if (!testable) { cells.put(role.name, cell(ep, role, "SKIPPED_UNSAFE")); return; }
-            Map<String, String> h = headers(sm.url, sm.rawReqHeaders, role.name, null, null); Res r = call(ep.method, sm.url, h, sm.postData);
-            Cell c = cell(ep, role, classify(r, spaIndex)); keep(c, sm.url, h, sm.postData, r);
-            c.status = r.status(); c.sameShapeAsOwner = c.result.equals("ALLOW") && owner != null && owner.equals(shape(r.body()));
-            cells.put(role.name, c);
-            nap(cfg.replay.delayMs);
+            cells.put(role.name, again(ep, role, sm, sm.url, owner));
         };
         // 조회는 계정별로 동시에, 쓰기는 앞 계정의 결과가 뒤 계정에 영향을 주므로 차례로
         if (safe) { var fs = roles.stream().map(r -> pool.submit(() -> one.accept(r))).toList(); fs.forEach(Replay::join); } else roles.forEach(one);
@@ -168,6 +166,36 @@ final class Replay {
         }
         return row;
     }
+    /** 한 계정으로 다시 부르고 요청과 응답을 남긴다 */
+    private Cell again(Endpoint ep, Cfg.Role role, Sample sm, String url, String owner) {
+        Map<String, String> h = headers(url, sm.rawReqHeaders, role.name, null, null); Res r = call(ep.method, url, h, sm.postData);
+        Cell c = cell(ep, role, classify(r, spaIndex)); keep(c, url, h, sm.postData, r);
+        c.status = r.status(); c.sameShapeAsOwner = c.result.equals("ALLOW") && owner != null && owner.equals(shape(r.body()));
+        nap(cfg.replay.delayMs);
+        return c;
+    }
+    /** 번호가 든 조회 주소는 같은 직급의 다른 계정이 본 것도 부른다. 두 계정 사이에 한 번이고, 직접 봤거나 이미 부른 주소는 다시 부르지 않는다 */
+    private List<Row> peers(Endpoint ep, Row main) {
+        Map<String, Row> out = new LinkedHashMap<>();
+        if (!READ.contains(ep.method) || !has(OBJECT, ep.template)) return List.of();
+        for (var own : roles) {
+            List<Sample> good = ep.samples.stream().filter(s -> own.name.equals(s.role) && s.status > 0 && s.status < 400).toList();
+            if (good.isEmpty() || own.level == 0) continue;
+            Sample sm = good.get(0); Set<String> urls = good.stream().map(s -> s.url).collect(Collectors.toCollection(LinkedHashSet::new));
+            if (ep.byRole.get(own.name).statuses.keySet().stream().allMatch(s -> s.matches("[23]\\d\\d"))) urls.addAll(ep.byRole.get(own.name).urls); // 샘플은 둘까지만 남는다
+            for (var role : roles) {
+                if (role == own || role.level != own.level) continue;
+                List<String> fresh = urls.stream().filter(u -> !saw(ep, role.name, u) && Guard.mayCall(ep.method, u, sm.postData)).toList();
+                Cell first = main.roles.get(role.name);
+                if (fresh.isEmpty() || first != null && first.url != null && fresh.stream().anyMatch(u -> path(u).equals(path(first.url)))) continue;
+                Row row = out.computeIfAbsent(fresh.get(0), u -> { Row n = new Row(); n.key = ep.key; n.method = ep.method; n.template = ep.template; n.sampleUrl = u; n.sampleRole = own.name; n.peer = true; return n; });
+                row.roles.put(role.name, again(ep, role, sm, row.sampleUrl, shape(sm.resBody)));
+            }
+        }
+        return new ArrayList<>(out.values());
+    }
+    private static String path(String url) { return url.replaceFirst("[?#].*\\z", ""); }
+    private static boolean saw(Endpoint ep, String role, String url) { ByRole r = ep.byRole.get(role); return r != null && r.urls.stream().anyMatch(u -> path(u).equals(path(url))); }
     private static Cell cell(Endpoint ep, Cfg.Role r, String result) { Cell c = new Cell(); c.observed = ep.byRole.containsKey(r.name); c.result = result; return c; }
 
     /** 역할을 바꿔 다시 부른 요청과 응답을 남긴다. 토큰과 쿠키는 자르지 않는다 (명세 C.6) */
@@ -279,12 +307,13 @@ final class Replay {
             int min = obs.stream().mapToInt(r -> lv.getOrDefault(r, 0)).min().getAsInt();
             for (var role : roles) {
                 Cell c = row.roles.get(role.name);
-                if (c == null || !"ALLOW".equals(c.result) || truthy(c.observed)) continue;
+                if (c == null || !"ALLOW".equals(c.result)) continue;
+                boolean peer = role.level > 0 && !role.name.equals(row.sampleRole) && lv.getOrDefault(row.sampleRole, -1) == role.level; // 화면에서 부른 적이 있어도 남의 주소일 수 있다
+                if (truthy(c.observed) && !peer) continue;
                 if (role.level < min) out.add(new Issue(role.level == 0 ? "high" : "medium", role.level == 0 ? "비인증 접근 가능" : "하위 권한 접근 가능 (수직 권한 상승 의심)", row.key, role.name, row.sampleUrl,
                         "화면에서는 " + String.join(", ", obs) + "만 호출했는데 " + role.name + " 권한으로 재호출해도 성공" + (truthy(c.sameShapeAsOwner) ? " (응답 구조 동일)" : "")));
-                else if (role.level == min && row.template.matches(".*\\{(id|uuid|hash|token)\\}.*")) {
-                    ByRole own = ep.byRole.get(role.name);
-                    if (own == null || !own.urls.contains(row.sampleUrl)) out.add(new Issue("medium", "같은 등급 타 사용자 객체 접근 (IDOR 의심)", row.key, role.name, row.sampleUrl, row.sampleRole + "의 객체를 " + role.name + "이 재호출해 성공. 공유 데이터인지 사람이 확인 필요"));
+                else if ((peer || role.level == min) && has(OBJECT, row.template)) {
+                    if (!saw(ep, role.name, row.sampleUrl)) out.add(new Issue("medium", "같은 등급 타 사용자 객체 접근 (IDOR 의심)", row.key, role.name, row.sampleUrl, row.sampleRole + "의 객체를 " + role.name + "이 재호출해 성공. 공유 데이터인지 사람이 확인 필요"));
                 }
             }
             for (Tamper t : row.tamper) if (t.result.equals("ALLOW")) out.add(new Issue("high", "권한 헤더 변조로 권한 상승", row.key, t.role, row.sampleUrl, t.role + " 요청에 " + t.header + ": " + t.value + " 를 넣자 거부 → 성공으로 바뀜"));
