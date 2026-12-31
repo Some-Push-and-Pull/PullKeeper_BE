@@ -498,7 +498,21 @@ public class SelfTest {
         }
         Replay.decide(p, hit, dictionary); return p;
     }
+    /** 200 이면서 success 가 false 인 응답: 권한이나 로그인 때문일 때만 거부로 적는다 (3.7.3) */
+    static void refusal() {
+        java.util.function.Function<String, String> v = body -> Replay.classify(new Util.Res(200, Map.of("content-type", List.of("application/json")), body), null);
+        for (String no : List.of("\"message\":\"권한이 없습니다.\"", "\"message\":\"접근할 수 없는 메뉴입니다\"", "\"message\":\"로그인이 필요합니다.\"", "\"message\":\"로그인 후 이용해 주세요\"", "\"code\":\"ACCESS_DENIED\"", "\"code\":403", "\"error\":{\"code\":\"FORBIDDEN\"}", "\"message\":\"You must log in\""))
+            eq(no + " " + v.apply("{\"success\":false," + no + "}"), no + " DENY_BODY");
+        for (String no : List.of("\"message\":\"이미 저장된 값입니다\"", "\"message\":\"이미 사용 중인 로그인 아이디입니다\"", "\"message\":\"인증번호가 틀렸습니다\"", "\"message\":\"File type not allowed\"", "\"code\":\"DUPLICATED\",\"message\":null"))
+            eq(no + " " + v.apply("{\"success\":false," + no + "}"), no + " CLIENT_200");
+        eq(v.apply("{\"success\":false}"), "CLIENT_200"); eq(v.apply("{\"code\":\"FORBIDDEN\"}"), "DENY_BODY"); eq(v.apply("{\"error\":\"접근 권한이 없습니다\"}"), "DENY_BODY"); eq(v.apply("{\"success\":true,\"message\":\"권한이 없습니다\"}"), "ALLOW");
+        // 올린 파일의 이름은 파라미터로 세지 않는다
+        String part = "--b\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\n제목\r\n--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.png\"\r\nContent-Type: image/png\r\n\r\n<binary>\r\n--b--";
+        eq(List.copyOf(Util.parseBodyParams(part, "multipart/form-data; boundary=b").keys()), List.of("title", "file"));
+        System.out.println("ok 권한 거부와 일반 실패, 올린 파일의 이름");
+    }
     static void replay() throws Exception {
+        refusal();
         java.util.function.Function<Model.ProbeRow, String> v = p -> p.exists + " " + p.inconclusive;
         eq(v.apply(probe(false, "a=200!", "b=401")), "true null"); eq(v.apply(probe(false, "a=400!", "b=500!")), "true null"); eq(v.apply(probe(false, "a=403!")), "true null");
         eq(v.apply(probe(false, "a=500!", "b=401")), "false true"); eq(v.apply(probe(false, "a=401", "b=401")), "false true"); eq(v.apply(probe(false, "a=500!", "b=404")), "false true");
