@@ -30,6 +30,9 @@ import com.pullkeeper.view.repository.ScreenRepository;
 import com.pullkeeper.view.repository.ScreenRoleViewRepository;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -62,6 +65,7 @@ class CrawlResultSaverTest {
 	private String entries;
 	private String replay;
 	private String probeCalls;
+	private String calls = "[]";
 
 	@BeforeEach
 	void prepare() {
@@ -308,6 +312,46 @@ class CrawlResultSaverTest {
 		assertThat(accessRow("DELETE", "/api/documents/{id}", ADMIN).getExchangeId()).isNull();
 	}
 
+	@Test
+	@DisplayName("크롤 때 200번대가 모두 권한 거부면 금지로 적고, 그 요청을 근거로 잇는다")
+	void forbidsDeniedBody() throws Exception {
+		calls = "[" + call("role1#11", 1000, "접근 권한이 없습니다") + "]";
+		replay = replay.replace("\"role1#11\":{\"observed\":true,\"result\":\"ALLOW\"", "\"role1#11\":{\"observed\":true,\"result\":\"DENY_BODY\"");
+		saveWithUsersExchange(1000);
+		assertThat(access("GET", "/api/admin/users", ADMIN)).isEqualTo("FORBIDDEN null NONE");
+		assertThat(accessRow("GET", "/api/admin/users", ADMIN).getExchangeId()).isEqualTo(901);
+	}
+
+	@Test
+	@DisplayName("거부된 요청이 있어도 그 역할로 성공한 요청이 있으면 허용이고, 거부된 요청은 근거로 쓰지 않는다")
+	void allowsWhenAnotherSucceeded() throws Exception {
+		calls = "[" + call("role1#11", 1000, "접근 권한이 없습니다") + "," + call("role1#11", 2000, "이미 저장된 값입니다") + "]";
+		saveWithUsersExchange(1000, 2000);
+		assertThat(access("GET", "/api/admin/users", ADMIN)).isEqualTo("ALLOWED null NONE");
+		assertThat(accessRow("GET", "/api/admin/users", ADMIN).getExchangeId()).isEqualTo(902);
+	}
+
+	private static String call(String role, long ts, String message) {
+		return """
+				{"role":"%s","page":"/admin","action":"load","method":"GET","url":"http://sample.test:8080/api/admin/users","status":200,
+				 "resBody":"{\\"success\\":false,\\"message\\":\\"%s\\"}","ts":%d}""".formatted(role, message, ts);
+	}
+
+	/** 시각마다 관리자가 화면에서 부른 요청을 901번부터 저장한 것으로 처리 */
+	private void saveWithUsersExchange(long... times) throws Exception {
+		when(exchangeSaver.save(any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
+			Map<String, Long> ids = call.getArgument(5);
+			List<Exchange> saved = new ArrayList<>();
+			for (long ts : times) {
+				saved.add(Exchange.builder().id(901L + saved.size()).endpointId(ids.get("GET /api/admin/users")).targetRoleId(ADMIN)
+						.targetAccountId(11L).kind(ExchangeKind.CRAWLED).statusCode(200).url("http://sample.test:8080/api/admin/users")
+						.recordedAt(LocalDateTime.ofInstant(Instant.ofEpochMilli(ts), ZoneId.systemDefault())).build());
+			}
+			return saved;
+		});
+		save();
+	}
+
 	private static Exchange exchange(long id, Long endpointId, long roleId, Long accountId, ExchangeKind kind, int status) {
 		return Exchange.builder().id(id).endpointId(endpointId).targetRoleId(roleId).targetAccountId(accountId).kind(kind)
 				.statusCode(status).build();
@@ -366,7 +410,7 @@ class CrawlResultSaverTest {
 		Files.writeString(dir.resolve("03-crawls.json"), crawls);
 		Files.writeString(dir.resolve("screen-access.json"), entries);
 		Files.writeString(dir.resolve("04-replay.json"), replay);
-		Files.writeString(dir.resolve("03-exchanges.json"), "[]");
+		Files.writeString(dir.resolve("03-exchanges.json"), calls);
 		Files.writeString(dir.resolve("04-probe-exchanges.json"), probeCalls);
 		JsonMapper json = JsonMapper.builder().build();
 		new CrawlResultSaver(new EngineResultReader(json), json, repository(ScreenRepository.class),
