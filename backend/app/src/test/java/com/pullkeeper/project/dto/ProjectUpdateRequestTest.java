@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.pullkeeper.project.entity.RunMode;
 import jakarta.validation.Validation;
 import jakarta.validation.Validator;
+import java.util.Collections;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -25,6 +26,16 @@ class ProjectUpdateRequestTest {
 		assertThat(VALIDATOR.validate(new ProjectUpdateRequest(null, null, null, null))).isEmpty();
 		assertThat(VALIDATOR.validate(new ProjectUpdateRequest("p".repeat(100), "http://a.test", List.of(), RunMode.FULL)))
 				.isEmpty();
+	}
+
+	@Test
+	@DisplayName("제외 범위는 50개, 한 줄에 500자까지 된다")
+	void limitsExcludedPaths() {
+		String longest = "/" + "a".repeat(499);
+		assertThat(VALIDATOR.validate(new ProjectUpdateRequest(null, null, Collections.nCopies(50, longest), null))).isEmpty();
+		assertInvalid(new ProjectUpdateRequest(null, null, Collections.nCopies(51, "/admin"), null), "excludedPaths");
+		assertInvalid(new ProjectUpdateRequest(null, null, List.of("/admin", longest + "a"), null),
+				"excludedPaths[1].<list element>");
 	}
 
 	@Test

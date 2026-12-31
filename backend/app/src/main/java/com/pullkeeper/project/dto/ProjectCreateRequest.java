@@ -12,7 +12,9 @@ import java.util.List;
 public record ProjectCreateRequest(
 		@NotBlank(message = "프로젝트 이름을 입력하세요.") @Size(max = 100, message = "100자까지 쓸 수 있습니다.") String name,
 		@NotBlank(message = "대상 URL을 입력하세요.") @Size(max = 500, message = "500자까지 쓸 수 있습니다.") String targetBaseUrl,
-		List<@NotBlank(message = "빈 경로는 넣을 수 없습니다.") String> excludedPaths,
+		@Size(max = 50, message = "50개까지 넣을 수 있습니다.")
+		List<@NotBlank(message = "빈 경로는 넣을 수 없습니다.")
+				@Size(max = 500, message = "500자까지 쓸 수 있습니다.") String> excludedPaths,
 		@NotNull(message = "실행 모드를 골라 주세요.") RunMode defaultRunMode,
 		@NotEmpty(message = "역할을 하나 이상 넣어 주세요.") List<@NotNull @Valid Role> roles) {
 

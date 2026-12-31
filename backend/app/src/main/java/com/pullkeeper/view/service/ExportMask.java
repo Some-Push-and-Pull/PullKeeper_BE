@@ -34,6 +34,17 @@ final class ExportMask {
 	/** 화면에 숨겨 둔 CSRF 토큰. 예: input name="_csrf" value="..." */
 	private static final Pattern HTML_FIELD =
 			Pattern.compile("(?i)(name=[\"']([^\"']{1,100})[\"'][^>]{0,300}?(?:value|content)=[\"'])([^\"']+)");
+	/** value가 name보다 먼저 적힌 칸. 예: input value="..." name="_csrf" */
+	private static final Pattern HTML_VALUE_FIRST = Pattern.compile(
+			"(?i)(\\s(?:value|content)=[\"'])(?=[^\"']+[\"'][^>]{0,300}?\\sname=[\"']([^\"']{1,100})[\"'])([^\"']+)");
+	/** 응답 본문에 든 주소의 물음표 뒤. 예: a href="/reset?token=..." */
+	private static final Pattern LINK_FIELD =
+			Pattern.compile("([?&#]|&amp;|\\\\u0026)([^=&?#\\s\"'<>\\\\;]{1,100})=([^&#\\s\"'<>\\\\]*)");
+	/** 글자 목록. 예: "tokens":["...", "..."] */
+	private static final Pattern JSON_LIST = Pattern.compile(
+			"\"([^\"\\\\]{1,100})\"(\\s*:\\s*\\[)((?:[^\"\\[\\]{}]*+\"[^\"\\\\]*+(?:\\\\.[^\"\\\\]*+)*+\"?+)++)");
+	/** 목록 안의 글자 하나. 본문이 잘려 닫는 따옴표가 없을 수도 있음 */
+	private static final Pattern JSON_TEXT = Pattern.compile("\"([^\"\\\\]*+(?:\\\\.[^\"\\\\]*+)*+)(\"?+)");
 	private static final Pattern JWT = Pattern.compile("eyJ[\\w-]{5,}\\.[\\w-]+(?:\\.[\\w-]*)?");
 	/** 엔진이 비밀번호를 가린 표시 */
 	private static final Pattern PASSWORD_MARK = Pattern.compile("\\[가림:비밀번호:\\d+]");
@@ -59,6 +70,10 @@ final class ExportMask {
 		learnFields(JSON_FIELD, requestBody);
 		learnFields(JSON_FIELD, responseBody);
 		learnFields(HTML_FIELD, responseBody);
+		learnFields(HTML_VALUE_FIRST, responseBody);
+		learnFields(LINK_FIELD, responseBody);
+		learnList(requestBody);
+		learnList(responseBody);
 	}
 
 	private void learnHeader(String name, String value, Pattern secretNames) {
@@ -80,6 +95,13 @@ final class ExportMask {
 		if (text != null) {
 			fields.matcher(text).results().filter(field -> RESPONSE_SECRET.matcher(nameOf(fields, field)).find())
 					.forEach(field -> learnValue(field.group(3)));
+		}
+	}
+
+	private void learnList(String text) {
+		if (text != null) {
+			JSON_LIST.matcher(text).results().filter(list -> RESPONSE_SECRET.matcher(list.group(1)).find())
+					.flatMap(list -> JSON_TEXT.matcher(list.group(3)).results()).forEach(item -> learnValue(item.group(1)));
 		}
 	}
 
@@ -125,7 +147,15 @@ final class ExportMask {
 	String responseBody(String body) {
 		String text = replace(JSON_FIELD, body, field -> "\"" + field.group(1) + "\"" + field.group(2) + "\""
 				+ responseValue(field.group(1), field.group(3)));
-		return hide(replace(HTML_FIELD, text, field -> field.group(1) + responseValue(field.group(2), field.group(3))));
+		text = replace(JSON_LIST, text, list -> "\"" + list.group(1) + "\"" + list.group(2) + responseList(list.group(1), list.group(3)));
+		text = replace(HTML_FIELD, text, field -> field.group(1) + responseValue(field.group(2), field.group(3)));
+		text = replace(HTML_VALUE_FIRST, text, field -> field.group(1) + responseValue(field.group(2), field.group(3)));
+		return hide(replace(LINK_FIELD, text,
+				field -> field.group(1) + field.group(2) + "=" + responseValue(field.group(2), field.group(3))));
+	}
+
+	private static String responseList(String name, String items) {
+		return replace(JSON_TEXT, items, item -> "\"" + responseValue(name, item.group(1)) + item.group(2));
 	}
 
 	/** 경로의 토큰. 예: /reset/eyJhbGci는 /reset/{가림} */

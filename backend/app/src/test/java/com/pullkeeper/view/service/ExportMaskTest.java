@@ -8,6 +8,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** 내보내는 파일의 토큰, 쿠키, 비밀번호 가리기만 확인 (4.5.1, 4.5.3). 값은 모두 더미 */
 class ExportMaskTest {
@@ -58,6 +59,45 @@ class ExportMaskTest {
 				.isEqualTo("[가림] [가림] [가림] [가림] [가림] [가림] [가림]");
 		assertThat(mask.hide("2026-12-30 korean dummytitle1")).isEqualTo("2026-12-30 korean dummytitle1");
 		assertThat(mask.hide("a eyJhbGciOi.eyJzdWIi.sig_1 b")).isEqualTo("a [가림] b");
+	}
+
+	@ParameterizedTest
+	@CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+			"<a href=\"/reset?token=abc\">재설정</a> | <a href=\"/reset?token=[가림]\">재설정</a>",
+			"<a href='/x?page=2&amp;resetToken=abc#top'> | <a href='/x?page=2&amp;resetToken=[가림]#top'>",
+			"{\"link\":\"/x?page=2\\u0026token=abc\"} | {\"link\":\"/x?page=2\\u0026token=[가림]\"}",
+			"/callback#access_token=abc&state=ok | /callback#access_token=[가림]&state=ok",
+			"<input value=\"abc\" type=\"hidden\" name=\"_csrf\"> | <input value=\"[가림]\" type=\"hidden\" name=\"_csrf\">",
+			"<meta content='abc' name='csrf-token'> | <meta content='[가림]' name='csrf-token'>",
+			"{\"tokens\":[\"abc\", \"d\\\"e\"],\"n\":1} | {\"tokens\":[\"[가림]\", \"[가림]\"],\"n\":1}",
+			"{\"tokens\":[\"abc\",\"잘린 값 | {\"tokens\":[\"[가림]\",\"[가림]"})
+	@DisplayName("응답의 링크, value가 먼저 적힌 칸, 목록에 든 토큰도 가린다")
+	void responseTokenPlaces(String body, String expected) {
+		assertThat(mask.responseBody(body)).isEqualTo(expected);
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {"<a href=\"/docs?page=2&sort=new\">2</a>", "<input value=\"abc\" name=\"title\"><input name=\"_csrf\">",
+			"{\"tags\":[\"공지\",\"token\"],\"tokens\":[],\"list\":[{\"id\":\"a\"}]}", "{\"tokens\":[1,2],\"title\":\"a = b\"}"})
+	@DisplayName("토큰이 아닌 링크, 칸, 목록은 그대로 둔다")
+	void keepsOrdinaryValues(String body) {
+		assertThat(mask.responseBody(body)).isEqualTo(body);
+	}
+
+	@Test
+	@DisplayName("링크, value가 먼저 적힌 칸, 목록에서 본 토큰은 다른 곳에 나와도 가린다")
+	void hidesValuesSeenInNewPlaces() {
+		mask.learn(Exchange.builder().url("http://a.test/x").reqHeadersJson(Map.of()).build(), "{\"tokens\":[\"dummyreqlist1\"]}",
+				"<a href='/reset?token=dummylink01'><input value='dummycsrf1' name='_csrf'>{\"tokens\":[\"dummylist01\"],\"tags\":[\"dummytag001\"]}");
+		assertThat(mask.hide("dummyreqlist1 dummylink01 dummycsrf1 dummylist01 dummytag001"))
+				.isEqualTo("[가림] [가림] [가림] [가림] dummytag001");
+	}
+
+	@Test
+	@DisplayName("아주 긴 목록도 오류 없이 처리한다")
+	void longList() {
+		String items = "\"dummytoken1\",".repeat(200_000);
+		assertThat(mask.responseBody("{\"tokens\":[" + items)).doesNotContain("dummytoken1");
 	}
 
 	@ParameterizedTest

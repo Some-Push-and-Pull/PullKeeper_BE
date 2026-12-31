@@ -7,6 +7,7 @@ import com.pullkeeper.project.dto.ProjectCreateRequest.Role;
 import com.pullkeeper.project.entity.RunMode;
 import jakarta.validation.Validation;
 import jakarta.validation.Validator;
+import java.util.Collections;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -52,6 +53,19 @@ class ProjectCreateRequestTest {
 		assertInvalid(project("p", URL, null, ROLES), "defaultRunMode");
 		assertInvalid(new ProjectCreateRequest("p", URL, List.of("/admin", " "), RunMode.SAFE, ROLES),
 				"excludedPaths[1].<list element>");
+	}
+
+	@Test
+	@DisplayName("제외 범위는 50개, 한 줄에 500자까지 된다")
+	void limitsExcludedPaths() {
+		String longest = "/" + "a".repeat(499);
+		assertThat(VALIDATOR.validate(withPaths(Collections.nCopies(50, longest)))).isEmpty();
+		assertInvalid(withPaths(Collections.nCopies(51, "/admin")), "excludedPaths");
+		assertInvalid(withPaths(List.of("/admin", longest + "a")), "excludedPaths[1].<list element>");
+	}
+
+	private static ProjectCreateRequest withPaths(List<String> paths) {
+		return new ProjectCreateRequest("p", URL, paths, RunMode.SAFE, ROLES);
 	}
 
 	@Test
