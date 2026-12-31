@@ -23,7 +23,9 @@ final class Throttle {
     private static final Map<String, Host> HOSTS = new ConcurrentHashMap<>();
     private static volatile int fake;
 
-    static void begin(Cfg cfg) { HOSTS.clear(); fake = cfg.replay.simulate429; if (fake > 0) log("[throttle] 429 를 흉내 냅니다: 조회 요청 " + fake + "번에 한 번, 모두 " + FAKES + "번까지"); }
+    /** 대상 웹이 한 번이라도 답했는지. 오류 응답도 켜져 있는 것으로 본다 */
+    static volatile boolean answered;
+    static void begin(Cfg cfg) { HOSTS.clear(); answered = false; fake = cfg.replay.simulate429; if (fake > 0) log("[throttle] 429 를 흉내 냅니다: 조회 요청 " + fake + "번에 한 번, 모두 " + FAKES + "번까지"); }
     static boolean limited(int status) { return status == 429 || status == 503; }
     private static Host of(String url) { String h = U.of(url).host; return HOSTS.computeIfAbsent(h, k -> { Host x = new Host(); x.host = k; return x; }); }
     private static String key(String m, String url) { U u = U.of(url); return m + " " + u.origin() + u.pathname; }
