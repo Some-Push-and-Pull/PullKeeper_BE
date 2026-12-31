@@ -591,19 +591,22 @@ public class SelfTest {
     }
 
     /** 일회용 계정 (3.3.7): 체크한 계정은 모두 쓰고, 없으면 모든 역할의 화면을 둘러본 뒤 새로 가입한다. 나머지 계정은 그대로 둔다 */
-    static void disposable(String checked) throws Exception {
+    static void disposable(String checked) throws Exception { disposable(checked, "/login"); }
+    /** login: 로그인 화면의 주소. /signin 이면 첫 가입을 거절하고, / 이면 로그인해도 주소가 바뀌지 않는다 */
+    static void disposable(String checked, String login) throws Exception {
         Map<String, String> pw = new ConcurrentHashMap<>(Map.of("lead1", "Lab-lead1", "lead2", "Lab-lead2", "staff1", "Lab-staff1", "staff2", "Lab-staff2")), sid = new ConcurrentHashMap<>();
-        List<String> log = Collections.synchronizedList(new ArrayList<>());
+        List<String> log = Collections.synchronizedList(new ArrayList<>()); Set<String> rejected = ConcurrentHashMap.newKeySet();
         String send = "<script>const send = (m, u, b, to) => fetch(u, { method: m, headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) }).then((r) => { if (r.ok && to) location.href = to; });</script>";
         var s = srv(x -> {
             String m = x.getRequestMethod(), p = x.getRequestURI().getPath(), body = new String(x.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
             var d = body.startsWith("{") ? Util.M.readTree(body) : Util.M.createObjectNode(); String id = d.path("id").asText(), key = String.valueOf(x.getRequestHeaders().getFirst("cookie")), me = sid.get(key);
             x.getResponseHeaders().add("content-type", p.startsWith("/api") ? "application/json" : "text/html; charset=utf-8");
             if (p.equals("/api/login")) { boolean ok = !id.isEmpty() && d.path("pw").asText().equals(pw.get(id)); if (ok) { String k = "sid=s" + sid.size(); sid.put(k, id); x.getResponseHeaders().add("set-cookie", k + "; Path=/"); } send(x, ok ? 200 : 401, "{}"); return; }
+            if (p.equals("/api/signup") && login.equals("/signin") && rejected.add("signup")) { send(x, 400, "{}"); return; }
             if (p.equals("/api/signup")) { if (id.startsWith("apimapper-")) log.add("new signup"); pw.put(id, d.path("pw").asText()); send(x, 201, "{}"); return; } // 응답을 읽지 않고 바로 화면을 옮기는 웹
-            if (p.equals("/login")) { send(x, 200, send + "<form onsubmit=\"event.preventDefault(); send('POST', '/api/login', { id: a.value, pw: b.value }, '/')\"><input id=a name=user><input id=b type=password name=password><button type=submit>로그인</button></form>" + (checked.isEmpty() ? "<a href=/signup>회원가입</a>" : "")); return; }
-            if (p.equals("/signup") && checked.isEmpty()) { send(x, 200, send + "<form onsubmit=\"event.preventDefault(); send('POST', '/api/signup', { id: a.value, pw: b.value }, '/login')\"><input id=a type=email name=email><input id=b type=password name=password><button type=submit>가입</button></form>"); return; }
-            if (me == null || !pw.containsKey(me)) { if (!p.startsWith("/api")) x.getResponseHeaders().add("location", "/login"); send(x, p.startsWith("/api") ? 401 : 302, ""); return; }
+            if (p.equals(login) && (!login.equals("/") || me == null || !pw.containsKey(me))) { send(x, 200, send + "<form onsubmit=\"event.preventDefault(); send('POST', '/api/login', { id: a.value, pw: b.value }, '/')\"><input id=a name=user><input id=b type=password name=password><button type=submit>로그인</button></form>" + (checked.isEmpty() ? "<a href=/signup>회원가입</a>" : "")); return; }
+            if (p.equals("/signup") && checked.isEmpty()) { send(x, 200, send + "<form onsubmit=\"event.preventDefault(); send('POST', '/api/signup', { id: a.value, pw: b.value }, '" + login + "')\"><input id=a type=email name=email><input id=b type=password name=password><button type=submit>가입</button></form>"); return; }
+            if (me == null || !pw.containsKey(me)) { if (!p.startsWith("/api")) x.getResponseHeaders().add("location", login); send(x, p.startsWith("/api") ? 401 : 302, ""); return; }
             String who = me.startsWith("apimapper-") ? "new" : me;
             if (p.equals("/api/password") && d.path("now").asText().equals(pw.get(me))) { log.add(who + " password"); pw.put(me, d.path("next").asText()); }
             if (p.equals("/api/logout")) { log.add(who + " logout"); sid.remove(key); }
@@ -624,7 +627,7 @@ public class SelfTest {
         } else eq(did, List.of("lead2 password", "lead2 logout", "lead2 leave", "staff2 password", "staff2 logout", "staff2 leave"));
         eq(pw.get("lead1"), "Lab-lead1"); eq(pw.get("staff1"), "Lab-staff1"); // 일회용이 아닌 계정은 그대로
         Main.cfg = null; Guard.active = null; s.stop(0);
-        System.out.println("ok 일회용 계정: " + (checked.isEmpty() ? "모든 역할이 끝난 뒤 새로 가입" : "체크한 계정을 모두 실행"));
+        System.out.println("ok 일회용 계정: " + (checked.isEmpty() ? "모든 역할이 끝난 뒤 새로 가입 (로그인 화면 " + login + ")" : "체크한 계정을 모두 실행"));
     }
 
     /** 역할마다 HAR 원문 저장: 요청 수 비교, 비밀번호 가리기, 잘린 본문, 순서, 저장 실패 */
@@ -793,7 +796,7 @@ public class SelfTest {
         mask();
         stack(); site();
         docs(); access(); shots();
-        replay(); peers(); peerSkips(); disposable("lead2,staff2"); disposable(""); safe(true); safe(false); forms(true); forms(false); har(); screens("/login"); screens("/signin"); edges(); origin(); throttled();
+        replay(); peers(); peerSkips(); disposable("lead2,staff2"); disposable(""); disposable("", "/signin"); disposable("", "/"); safe(true); safe(false); forms(true); forms(false); har(); screens("/login"); screens("/signin"); edges(); origin(); throttled();
 
         OwnersTest.run();
 
