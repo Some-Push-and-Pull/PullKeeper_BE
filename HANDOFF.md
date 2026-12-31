@@ -23,7 +23,7 @@
 | 입력 확인 | 요청 `dto`에 `@NotBlank` 등을 붙이고 컨트롤러에서 `@Valid`로 받는다 | `project/dto/ProjectCreateRequest` 참고 |
 | 로그인한 회원 | 컨트롤러에서 `@CurrentUser User me`로 받는다 | `auth/security/CurrentUser` |
 | 내 프로젝트인지 확인 | `projectAccess.requireOwned(projectId, me.getId())`. 남의 것이면 404 | `project/service/ProjectAccess` |
-| 역할과 테스트 계정 읽기 | `targetRoleReader.activeRoles(projectId)` | `project/service/TargetRoleReader` |
+| 역할과 테스트 계정 읽기 | `targetRoleReader.activeRoles(projectId)`. 실행 중에는 `findRoles(실행 기록의 역할과 계정 번호)`. 대기 중에 역할이 바뀔 수 있어 `activeRoles`를 쓰지 않는다 | `project/service/TargetRoleReader` |
 | 실행 상태 바꾸기 | `CrawlRunRecorder`만 쓴다. 지금 상태를 확인하고 바꿔서 취소한 실행이 덮이지 않는다 | `crawl/service/CrawlRunRecorder` |
 | 계정 비밀번호 암호화 | `AccountPasswordCipher`. 푼 값을 응답이나 로그에 넣지 않는다 | `common/crypto` |
 | 공개 주소, 필터 | 로그인 없이 열 주소만 `PUBLIC_AUTH_PATHS`에 더한다 | `auth/security/SecurityConfig` |
@@ -190,6 +190,7 @@ java -cp crawler/target/crawler.jar com.microsoft.playwright.CLI install chromiu
 - **실행할 수 있는 웹:** `.env`의 `RUNNABLE_HOSTS`에 적은 호스트만 된다. 허락받은 실습용 웹만 넣는다.
 - **순서:** 한 번에 하나만 돌고 나머지는 대기한다 (`CrawlWorker`).
 - **중단:** 90분이 넘거나, 크롤 중에 10분 동안 기록이 없으면 엔진과 크로미움을 끄고 실패로 표시한다 (`CrawlEngine`). 시간은 `application.yaml`에서 바꾼다.
+- **접속할 수 없는 웹:** 수집이 끝날 때까지 대상 웹이 한 번도 답하지 않으면 엔진이 `status.json`의 `error`에 이유를 적고 오류로 끝난다. 서버는 그 이유로 실패 처리하고 이전 결과를 그대로 둔다. 401이나 500처럼 오류로라도 답하면 실패로 보지 않는다.
 - **결과:** 사용자 폴더의 `pullkeeper-results`에 실행마다 폴더가 생긴다. 토큰이 그대로 들어 있으니 팀 밖으로 보내지 않는다. 비밀번호가 든 `config.json`은 실행이 끝나면 지운다.
 
 **남은 일**
@@ -208,12 +209,13 @@ java -cp crawler/target/crawler.jar com.microsoft.playwright.CLI install chromiu
 - **도구가 만든 데이터만 삭제:** 만드는 요청의 응답에 나온 번호와, 조회에서 도구가 넣은 제목(`apimapper...`)이 보인 번호를 기억했다가 맞을 때만 보낸다. 만든 것의 아래에 있는 것(만든 문서의 버전, 만든 조직의 구성원)도 보낸다. 만들기 전에 이미 보였거나 고치기만 한 것, 사람 계정, 알 수 없는 번호는 보내지 않고 기록만 한다.
 - **캡처:** 창 크기 1280 × 800으로 끝까지 찍어 `screens/역할/경로 틀.png`로 저장하고, 윗부분을 줄인 344 × 215 사진을 옆에 `_thumb.jpg`로 둔다. 결과 파일에는 원본 경로만 적는다. 화면이 다 뜬 뒤, 누르거나 입력하기 전에 찍는다. 10초가 지나면 그때 찍는다. 화면을 내려야 불러오는 그림(`loading="lazy"`)은 찍기 직전에 불러오고 3초까지 더 기다린다. CSS로 천천히 나타나는 화면은 다 나타난 모습으로 찍는다. 스크립트로 늦게 불러오거나 나타나는 것은 빠지거나 흐리게 찍힐 수 있다. 처음 뜨는 alert와 안내 창은 닫고 찍는다. 높이는 16,000픽셀까지다. 없는 화면(404)은 찍지 않고 `03-crawls.json`의 `notFound`에 이름만 남긴다. 접근 거부(403) 화면은 찍는다.
 - **데이터의 주인:** 요청 기록에서 찾아 `resource-owners.json`에 적는다. 만든 요청(POST)의 응답에 나온 번호는 그 계정을 `CONFIRMED`로, 만드는 것을 못 본 번호는 GET으로 본 계정마다 `ESTIMATED`로 적는다. 역할을 바꿔 다시 부른 POST도 `CONFIRMED`에 쓴다. POST를 보내기 전에 GET으로 이미 본 번호는 고치거나 지운 것으로 보고 `CONFIRMED`에서 뺀다(`POST /documents/update`). 다시 부른 GET과 진입 판정을 하려고 연 화면은 `ESTIMATED`에 쓰지 않는다. 번호(`resourceKey`)에는 바로 위 대상도 적는다(`/orders/1024/items/1`이면 `order/1024/1`, 위가 없으면 `3`처럼 번호만). 규칙은 `Owners.java`에 있고, 번호를 읽는 방법은 `Guard.java`의 `Owned`와 같다.
+- **놓쳤을 수 있는 것:** `missing-estimate.json`에 적는다(DB에는 넣지 않는다). JS와 문서에 있는데 화면이 부르지 않은 주소(404로 확인된 것은 뺌), 한도에 걸려 열지 못한 화면과 누르지 못한 요소, 막힌 폼, 1분마다 새로 찾은 API 수가 들어 있다. `saturatedAt`은 마지막 새 API 뒤로 5분이 지난 때이고, 그 전에 다 보고 끝났으면 끝난 때다. 한도에 걸린 역할이 있으면 비운다. JS에 없는 API는 여기에도 나오지 않는다 (`Missing`).
 - **화면 진입 판정:** 모든 역할의 크롤이 끝나면, 역할마다 아직 열지 않은 화면을 열어 `screen-access.json`에 역할과 화면마다 한 줄씩 적는다. 규칙은 `ScreenAccess.java`에 있다. `?` 뒤만 다른 화면은 한 줄로 합치고, 열어 본 역할 모두에서 404인 화면은 뺀다. 제외 범위의 화면은 열지 않으므로 목록에도 없다. 404는 다른 역할에서 열린 바로 그 주소일 때만 접근 거부로 추정한다. 비로그인의 로그인 화면은 다른 계정이 로그인할 때 찾은 주소와 글로 알아본다. 거부 문구는 `profiles/general.json`의 `deniedWords`에 더한다. 권한을 다루는 정상 화면도 걸리지 않게 거부 문장으로 적는다.
 - **화면 이동:** `screen-edges.json`에 역할마다 화면에서 화면으로 가는 이동을 적는다. 화면에 보이는 링크는 누르지 않아도 적고, 누르거나 제출해서 주소가 바뀐 것도 적는다. 도착 화면은 진입 판정의 결과를 따른다. 404나 범위 밖이면 버리고, 로그인 화면이나 막힌 화면이면 `isRedirect`다. 주소와 글자가 같은 링크가 연 화면의 절반 이상, 최소 3개에 있으면 `viaGlobalMenu`다. 상태 변경과 삭제 단계에서 넘어간 화면은 적지 않는다. 규칙은 `Edges.java`에 있다. DB 저장은 `ScreenEdgeSaver`가 한다.
 - **판정하려고 연 화면의 요청:** `03-exchanges.json`에는 `load`로 남지만 `inventory.json`에는 세지 않는다. 세면 낮은 역할이 원래 쓰던 API로 보여 권한 의심 표시가 사라진다.
 - **404 화면의 모양:** 역할마다 없는 주소를 한 번 열어 `status-404.json`에 적는다. 구조 해시는 기록만 하고 비교에는 도착한 주소와 글을 쓴다.
 - **시간과 크기:** 응답을 받은 요청에는 `timeMs`(밀리초), `resSizeBytes`(자르기 전 바이트), `resTruncated`가 있다. `03-exchanges.json`, `04-probe-exchanges.json`, `inventory.json`의 `samples`, 다시 부른 `04-replay.json`의 역할별 칸에 적는다. 막은 요청은 응답이 없어 적지 않는다.
-- **다시 부른 요청과 응답:** `04-replay.json`의 `results[].roles`에 `url`, `reqHeaders`, `postData`, `resHeaders`, `resBody`를 적는다. 토큰과 쿠키는 자르지 않는다. 앞 18자로 자르는 것은 `inventory.json`의 헤더뿐이다. `bodySample`은 뺐다.
+- **다시 부른 요청과 응답:** `04-replay.json`의 `results[].roles`에 `url`, `reqHeaders`, `postData`, `resHeaders`, `resBody`를 적는다. 토큰과 쿠키는 자르지 않는다. 앞 18자로 자르는 것은 `inventory.json`의 헤더뿐이다. `bodySample`은 뺐다. 같은 직급의 다른 계정이 본 주소를 부른 줄은 `peer: true`이고, 이때 `key`가 같은 줄이 여러 개일 수 있다.
 - **부른 화면과 동작:** 요청마다 `page`에 부른 화면, `action`에 `load`(진입), `click:`, `submit:`, `login`을 적는다. 요청이 나갈 때 떠 있던 화면을 따르므로, 버튼을 눌러 다른 화면으로 넘어간 뒤 그 화면이 부른 요청은 넘어간 화면의 `load`다. 모달이 부른 요청은 모달을 연 화면에 적는다.
 - **요청 간격:** 429나 503이 오면 `Retry-After`만큼(60초까지), 없으면 1초부터 두 배씩(30초까지) 기다린다. 조회만 3번까지 다시 보내고, 화면이 부른 조회가 막혔으면 화면을 다시 연다. 저장 요청은 다시 보내지 않는다. 호스트별 기록은 `throttle.json`에 있다. 속도 제한이 없는 웹은 설정의 `replay.simulate429`에 5를 적으면 조회 5번에 한 번, 모두 30번까지 429를 흉내 낸다.
 - **로그인 요청:** `action`이 `login`이고 `page`는 로그인 화면이다.
@@ -226,7 +228,7 @@ java -cp crawler/target/crawler.jar com.microsoft.playwright.CLI install chromiu
 - **기술 스택:** `01-fingerprint.json`의 `techStack`에 이름과 근거, `versionLeaks`에 버전이 보이는 헤더, `errorPage`에 오류 페이지 응답을 적는다. 오류 페이지는 `/api/pullkeeper-not-found`를 1번 불러서 본다. 규칙은 `TechStack.java`에 있다. DB의 `tech_stack_json`에는 아직 저장하지 않는다.
 - **공개 API 문서:** `01-fingerprint.json`의 `apiDocs`에 문서 주소마다 응답 코드와 결과를 적는다. `FOUND`(문서 확보), `RESTRICTED`(접근 제한), `UNKNOWN`(확인 불가), `GRAPHQL`, `NONE`(없음) 중 하나다. 401과 403은 없는 주소의 응답 코드와 다를 때만 `RESTRICTED`다. `/api` 아래는 `/api/pullkeeper-not-found`, 나머지는 `/pullkeeper-not-found`와 견준다. GET으로 20번까지만 부르고, 뒤의 주소도 필요하면 한 번 불러 20번 안에 센다. 문서에 적힌 API 주소는 `02-discovered.json`의 후보(`kind`는 `api-doc`)로 넘기고, 있는지는 다시 부르기 단계에서 확인한다. `/actuator` 아래는 문서나 자바스크립트에 적혀 있어도 `mappings` 말고는 부르지 않는다. 다시 부르기 단계에서 단어를 붙여 만든 주소도 같다. 있는지 견줄 때는 `/actuator/zz`로 시작하는 없는 이름을 부를 수 있다. 로그인 없이 열린 주소는 `wellKnown`에도 적는다. 규칙은 `ApiDocs.java`에 있다.
 - **비밀번호:** 파일에 쓰기 직전에 `[가림:비밀번호:길이]`로 바꾼다 (`Mask.java`). 토큰과 쿠키는 그대로 둔다.
-- **일회용 계정:** 체크한 계정이 있으면 그 계정 하나로, 없으면 새로 가입해서 비밀번호 변경, 로그아웃, 탈퇴를 실행한다. 전체 실행 모드에서만 한다. 체크한 계정은 실행한 뒤 쓸 수 없으므로 다시 등록해야 한다.
+- **일회용 계정:** 체크한 계정이 있으면 그 계정마다 차례로, 없으면 모든 역할의 화면을 둘러본 뒤 새로 가입해서 비밀번호 변경, 로그아웃, 탈퇴를 실행한다. 전체 실행 모드에서만 한다. 체크한 계정은 실행한 뒤 쓸 수 없으므로 다시 등록해야 한다.
 
 **아직 막지 못하는 것**
 

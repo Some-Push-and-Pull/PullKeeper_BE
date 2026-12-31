@@ -10,6 +10,36 @@ import java.util.concurrent.atomic.AtomicInteger;
 /** 자체 점검: 보내도 되는 요청인지, 비밀번호 가리기, 바뀐 버튼 찾기, 범위 밖 리다이렉트 차단, 늦은 응답의 동작 기록, 공개 API 문서 찾기, 역할별 화면 진입 판정, 화면 사진, 폼 제출, HAR 저장. 실행: java -cp ... apimapper.SelfTest */
 public class SelfTest {
     static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError(a + " != " + b); }
+    /** 놓쳤을 수 있는 것 (3.9.4): 부르지 않은 주소만 후보로 남기고, 새 API 가 더 늘지 않은 때를 찾는다 */
+    static void missing() throws Exception {
+        Model.Endpoint post = new Model.Endpoint(); post.key = "POST /api/send"; post.template = "/api/send"; Model.Endpoint probed = new Model.Endpoint(); probed.key = "GET /api/export"; probed.template = "/api/export"; probed.probed = true;
+        List<Model.Candidate> cs = new ArrayList<>(); for (String t : List.of("/api/send", "/api/export", "/api/ghost", "/api/word")) { var c = new Model.Candidate(); c.template = t; c.source = "js-bundle"; c.dictionary = t.endsWith("word"); cs.add(c); }
+        Model.ProbeRow gone = new Model.ProbeRow(); gone.template = "/api/ghost"; Model.Cell none = new Model.Cell(); none.result = "NOT_FOUND"; gone.roles.put("a", none);
+        Model.Exchange x = new Model.Exchange(); x.role = "a"; x.method = "POST"; x.url = "http://h/api/send"; x.ts = 90_000;
+        Model.Summary s = new Model.Summary(); s.role = "a"; s.ok = true; s.startedAt = 1; s.endedAt = 600_000;
+        java.util.function.Supplier<Missing.Estimate> find = () -> Missing.find(List.of(s), List.of(x), List.of(post, probed), cs, List.of(gone), List.of());
+        var e = find.get();
+        eq(e.candidates().stream().map(Missing.Unlisted::path).toList(), List.of("/api/export"));
+        eq(e.discovery().size(), 10); eq(e.discovery().get(0).total(), 0); eq(e.discovery().get(1).newApis(), 1); eq(e.discovery().get(9).total(), 1);
+        eq(e.saturatedAt(), "1970-01-01T00:06:30Z"); s.endedAt = 200_000; eq(find.get().saturatedAt(), "1970-01-01T00:03:20Z"); // 5분이 지나기 전에 끝나면 끝난 때
+        s.limit = "pages"; s.limitPage = "/b"; eq(find.get().saturatedAt(), null); eq(find.get().budget(), List.of(new Missing.Budget("a", "pages", "/b")));
+
+        // 한도에 걸리면 열지 못한 화면과 누르지 못한 버튼을 남긴다
+        String page = "<script>const u='/api/late'</script><a href=/one>1</a> <a href=/two>2</a> <button>가</button><p><button>나</button></p><div><b><button>다</button></b></div>";
+        var web = srv(r -> send(r, 200, page));
+        for (String limit : List.of("maxPagesPerRole", "maxClicksPerPage")) {
+            java.nio.file.Path out = java.nio.file.Files.createTempDirectory("missing"), file = out.resolve("config.json");
+            Util.M.writeValue(file.toFile(), Map.of("target", "http://127.0.0.1:" + web.getAddress().getPort() + "/", "outDir", out.toString(), "roles", List.of(Map.of("name", "anonymous", "level", 0)), "crawl", Map.of("readOnly", true, "screenshots", false, limit, 1), "discover", Map.of("useKatana", false, "dictionaryProbe", false)));
+            Main.cfg = Cfg.load(file); Guard.active = Main.cfg; Throttle.begin(Main.cfg); Main.run();
+            var j = Util.M.readTree(out.resolve("missing-estimate.json").toFile()); boolean pages = limit.startsWith("maxPages");
+            eq(j.get("unvisited").size(), pages ? 2 : 0); eq(j.get("budget").size(), pages ? 1 : 0); eq(j.get("saturatedAt").isNull(), pages);
+            eq(j.get("unclicked").get(0).get("reason").asText(), pages ? "화면 수 한도" : "동작 수 한도");
+            Main.cfg = null; Guard.active = null;
+        }
+        web.stop(0);
+        System.out.println("ok 놓쳤을 수 있는 것을 모음");
+    }
+
     static String sim(List<String> items, String t, boolean last) {
         List<Model.Item> l = new ArrayList<>();
         for (String x : items) { var i = new Model.Item(); i.sig = "BUTTON||" + x + "|button#0"; i.text = x; l.add(i); }
@@ -429,6 +459,20 @@ public class SelfTest {
         System.out.println("ok 429, 503 이 나오면 기다렸다가 다시 보냄");
     }
 
+    /** 대상 웹이 한 번도 답하지 않으면 이유를 남기고 오류로 끝낸다 (2.1.1). 오류 응답이라도 오면 끝까지 돈다 */
+    static void unreachable() throws Exception {
+        for (int status : new int[]{0, 500}) {
+            var s = srv(x -> send(x, status, "x")); int port = s.getAddress().getPort(); if (status == 0) s.stop(0);
+            java.nio.file.Path out = java.nio.file.Files.createTempDirectory("unreachable"), file = out.resolve("config.json");
+            Util.M.writeValue(file.toFile(), Map.of("target", "http://127.0.0.1:" + port + "/", "outDir", out.toString(), "roles", List.of(Map.of("name", "anonymous", "level", 0)), "crawl", Map.of("readOnly", true), "discover", Map.of("useKatana", false)));
+            Main.cfg = Cfg.load(file); Guard.active = Main.cfg; Throttle.begin(Main.cfg);
+            String why = null; try { Main.run(); } catch (IllegalStateException e) { why = e.getMessage(); }
+            eq(why, status == 0 ? Main.UNREACHABLE : null); eq(java.nio.file.Files.exists(out.resolve("inventory.json")), status != 0);
+            Main.cfg = null; Guard.active = null; if (status != 0) s.stop(0);
+        }
+        System.out.println("ok 접속할 수 없는 웹은 오류로 끝냄");
+    }
+
     static int rgb(java.awt.image.BufferedImage i, int x, int y) { return i.getRGB(x, y) & 0xffffff; }
     /** 비슷한 색인지. JPG 는 색이 조금 달라진다 */
     static boolean near(int a, int b) { for (int k = 0; k < 24; k += 8) if (Math.abs((a >> k & 255) - (b >> k & 255)) > 12) return false; return true; }
@@ -583,6 +627,65 @@ public class SelfTest {
         eq(Replay.findIssues(c.roles, inv, rp).stream().filter(i -> i.type.contains("IDOR")).map(i -> i.endpoint + " " + i.role + " " + i.url.replaceFirst(".*/", "")).filter(x -> x.startsWith("GET")).sorted().toList(), List.of("GET /api/note/{id} b 8", "GET /api/order/{id} a 3", "GET /api/order/{id} b 2"));
         Guard.active = null; s.stop(0);
         System.out.println("ok 같은 직급의 계정끼리 서로의 주소를 부름");
+    }
+
+    /** 다시 부르지 않는 주소: 20개가 넘어 결과 파일에서 잘린 직접 본 주소, replay.methods 에 없는 메서드 */
+    static void peerSkips() throws Exception {
+        List<String> calls = Collections.synchronizedList(new ArrayList<>());
+        var s = srv(x -> { String who = String.valueOf(x.getRequestHeaders().getFirst("authorization")), u = x.getRequestURI().toString(); if (u.startsWith("/api")) calls.add(who + " " + x.getRequestMethod() + " " + u.replaceFirst(".*/", ""));
+            x.getResponseHeaders().add("content-type", "application/json"); send(x, 200, "{\"id\":1}"); });
+        Cfg c = new Cfg(); c.target = "http://127.0.0.1:" + s.getAddress().getPort() + "/"; c.scope = List.of("127.0.0.1"); c.replay.tamperHeaders = false; Guard.active = c;
+        Map<String, Replay.AuthInfo> auth = new HashMap<>();
+        for (String n : List.of("a", "b")) { var r = new Cfg.Role(); r.name = n; r.level = 1; c.roles.add(r); var i = new Replay.AuthInfo(); i.authorization = n; auth.put(n, i); }
+        List<String> seen = new ArrayList<>(java.util.stream.IntStream.rangeClosed(1, 25).mapToObj(i -> "b GET board/" + i).toList()); seen.addAll(List.of("a GET board/25", "a OPTIONS memo/1", "b OPTIONS memo/2"));
+        List<Model.Exchange> xs = new ArrayList<>();
+        for (String l : seen) { String[] p = l.split(" "); var x = new Model.Exchange(); x.role = p[0]; x.page = "/"; x.action = "load"; x.method = p[1]; x.url = c.target + "api/" + p[2]; x.status = 200; x.resBody = "{\"id\":1}"; x.reqHeaders = Map.of(); xs.add(x); }
+        var inv = Normalize.buildInventory(xs); var rp = new Replay(c, c.roles, auth).run(inv, List.of());
+        eq(inv.stream().filter(e -> e.method.equals("GET")).findFirst().orElseThrow().byRole.get("b").urls.size(), 20); // 결과 파일에는 지금처럼 20개
+        eq(calls.contains("b GET 25"), false); eq(calls.stream().filter(x -> x.contains("OPTIONS")).toList(), List.of());
+        eq(Replay.findIssues(c.roles, inv, rp).stream().filter(i -> i.type.contains("IDOR") && i.role.equals("b")).toList(), List.of());
+        Guard.active = null; s.stop(0);
+        System.out.println("ok 직접 본 주소와 설정에 없는 메서드는 다시 부르지 않음");
+    }
+
+    /** 일회용 계정 (3.3.7): 체크한 계정은 모두 쓰고, 없으면 모든 역할의 화면을 둘러본 뒤 새로 가입한다. 나머지 계정은 그대로 둔다 */
+    static void disposable(String checked) throws Exception { disposable(checked, "/login"); }
+    /** login: 로그인 화면의 주소. /signin 이면 첫 가입을 거절하고, / 이면 로그인해도 주소가 바뀌지 않는다 */
+    static void disposable(String checked, String login) throws Exception {
+        Map<String, String> pw = new ConcurrentHashMap<>(Map.of("lead1", "Lab-lead1", "lead2", "Lab-lead2", "staff1", "Lab-staff1", "staff2", "Lab-staff2")), sid = new ConcurrentHashMap<>();
+        List<String> log = Collections.synchronizedList(new ArrayList<>()); Set<String> rejected = ConcurrentHashMap.newKeySet();
+        String send = "<script>const send = (m, u, b, to) => fetch(u, { method: m, headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) }).then((r) => { if (r.ok && to) location.href = to; });</script>";
+        var s = srv(x -> {
+            String m = x.getRequestMethod(), p = x.getRequestURI().getPath(), body = new String(x.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            var d = body.startsWith("{") ? Util.M.readTree(body) : Util.M.createObjectNode(); String id = d.path("id").asText(), key = String.valueOf(x.getRequestHeaders().getFirst("cookie")), me = sid.get(key);
+            x.getResponseHeaders().add("content-type", p.startsWith("/api") ? "application/json" : "text/html; charset=utf-8");
+            if (p.equals("/api/login")) { boolean ok = !id.isEmpty() && d.path("pw").asText().equals(pw.get(id)); if (ok) { String k = "sid=s" + sid.size(); sid.put(k, id); x.getResponseHeaders().add("set-cookie", k + "; Path=/"); } send(x, ok ? 200 : 401, "{}"); return; }
+            if (p.equals("/api/signup") && login.equals("/signin") && rejected.add("signup")) { send(x, 400, "{}"); return; }
+            if (p.equals("/api/signup")) { if (id.startsWith("apimapper-")) log.add("new signup"); pw.put(id, d.path("pw").asText()); send(x, 201, "{}"); return; } // 응답을 읽지 않고 바로 화면을 옮기는 웹
+            if (p.equals(login) && (!login.equals("/") || me == null || !pw.containsKey(me))) { send(x, 200, send + "<form onsubmit=\"event.preventDefault(); send('POST', '/api/login', { id: a.value, pw: b.value }, '/')\"><input id=a name=user><input id=b type=password name=password><button type=submit>로그인</button></form>" + (checked.isEmpty() ? "<a href=/signup>회원가입</a>" : "")); return; }
+            if (p.equals("/signup") && checked.isEmpty()) { send(x, 200, send + "<form onsubmit=\"event.preventDefault(); send('POST', '/api/signup', { id: a.value, pw: b.value }, '" + login + "')\"><input id=a type=email name=email><input id=b type=password name=password><button type=submit>가입</button></form>"); return; }
+            if (me == null || !pw.containsKey(me)) { if (!p.startsWith("/api")) x.getResponseHeaders().add("location", login); send(x, p.startsWith("/api") ? 401 : 302, ""); return; }
+            String who = me.startsWith("apimapper-") ? "new" : me;
+            if (p.equals("/api/password") && d.path("now").asText().equals(pw.get(me))) { log.add(who + " password"); pw.put(me, d.path("next").asText()); }
+            if (p.equals("/api/logout")) { log.add(who + " logout"); sid.remove(key); }
+            if (p.equals("/api/me") && m.equals("DELETE")) { log.add(who + " leave"); pw.remove(me); }
+            if (p.equals("/")) log.add(who + " page");
+            send(x, p.equals("/") || p.startsWith("/api") ? 200 : 404, p.startsWith("/api") ? "{}" : p.equals("/") ? send + "<form onsubmit=\"event.preventDefault(); send('PUT', '/api/password', { now: a.value, next: b.value })\"><input id=a type=password name=currentPassword placeholder='현재 비밀번호'><input id=b type=password name=newPassword placeholder='새 비밀번호'><button type=submit>비밀번호 변경</button></form><button onclick=\"send('POST', '/api/logout', {}, '/login')\">로그아웃</button><button onclick=\"send('DELETE', '/api/me', {}, '/login')\">회원 탈퇴</button>" : "<h1>없음</h1>");
+        });
+        java.nio.file.Path out = java.nio.file.Files.createTempDirectory("disposable"), file = out.resolve("config.json"); List<String> names = checked.isEmpty() ? List.of("lead1", "staff1") : List.of("lead1", "lead2", "staff1", "staff2");
+        Util.M.writeValue(file.toFile(), Map.of("target", "http://127.0.0.1:" + s.getAddress().getPort() + "/", "outDir", out.toString(), "login", Map.of("successNotUrlContains", "login"), "discover", Map.of("useKatana", false),
+                "roles", names.stream().map(n -> Map.of("name", n, "level", n.startsWith("lead") ? 2 : 1, "username", n, "password", "Lab-" + n)).toList(),
+                "crawl", Map.of("disposableAccount", true, "disposableRoles", checked.isEmpty() ? List.of() : List.of(checked.split(",")), "parallelRoles", 1, "screenshots", false, "maxMinutesPerRole", 1)));
+        Main.cfg = Cfg.load(file); Guard.active = Main.cfg;
+        Main.crawl(new Model.Discovered(), new Model.Katana());
+        List<String> did = log.stream().filter(l -> !l.endsWith(" page")).distinct().toList();
+        if (checked.isEmpty()) {
+            eq(did, List.of("new signup", "new password", "new logout", "new leave"));
+            int at = log.indexOf("new signup"); eq(log.subList(0, at).containsAll(List.of("lead1 page", "staff1 page")), true); eq(log.subList(at, log.size()).stream().anyMatch(l -> l.startsWith("lead1") || l.startsWith("staff1")), false);
+        } else eq(did, List.of("lead2 password", "lead2 logout", "lead2 leave", "staff2 password", "staff2 logout", "staff2 leave"));
+        eq(pw.get("lead1"), "Lab-lead1"); eq(pw.get("staff1"), "Lab-staff1"); // 일회용이 아닌 계정은 그대로
+        Main.cfg = null; Guard.active = null; s.stop(0);
+        System.out.println("ok 일회용 계정: " + (checked.isEmpty() ? "모든 역할이 끝난 뒤 새로 가입 (로그인 화면 " + login + ")" : "체크한 계정을 모두 실행"));
     }
 
     /** 역할마다 HAR 원문 저장: 요청 수 비교, 비밀번호 가리기, 잘린 본문, 순서, 저장 실패 */
@@ -747,11 +850,11 @@ public class SelfTest {
         eq(Crawl.fileFor(d, "/board/notice", "board_notice"), "board_notice"); eq(Crawl.fileFor(d, "/board/NOTICE", "board_NOTICE"), "board_NOTICE-2"); eq(Crawl.fileFor(d, "/board/notice", "board_notice"), "board_notice");
         System.out.println("ok 대소문자만 다른 화면의 캡처 이름");
 
-        guard();
+        guard(); unreachable();
         mask();
-        stack(); site();
+        stack(); site(); missing();
         docs(); access(); shots();
-        replay(); peers(); safe(true); safe(false); forms(true); forms(false); har(); screens("/login"); screens("/signin"); edges(); origin(); throttled();
+        replay(); peers(); peerSkips(); disposable("lead2,staff2"); disposable(""); disposable("", "/signin"); disposable("", "/"); safe(true); safe(false); forms(true); forms(false); har(); screens("/login"); screens("/signin"); edges(); origin(); throttled();
 
         OwnersTest.run();
 

@@ -10,7 +10,7 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.function.Supplier;
 import java.util.regex.*;
-import java.util.stream.Collectors;
+import java.util.stream.*;
 import static apimapper.Util.*;
 
 /**
@@ -554,7 +554,13 @@ class Crawl {
     static final class Menu { final String t; final Set<String> set, inner; Menu(String t, Set<String> s, Set<String> i) { this.t = t; set = s; inner = i; } }
     Menu openHeader; List<String> trail = new ArrayList<>(); boolean deferConsume, hashRouting; String hashPrefix = "#", lastDoc, shellDoc; Set<String> hashBaseline, loginKeys; Auth.Result auth;
 
-    boolean outOfBudget() { return actions >= cfg.crawl.maxActionsPerRole || visited.size() - shellSkips >= cfg.crawl.maxPagesPerRole || System.currentTimeMillis() - t0 > cfg.crawl.maxMinutesPerRole * 60000; }
+    boolean outOfBudget() { return limit() != null; }
+    /** 걸린 한도. 없으면 null */
+    private String limit() {
+        if (actions >= cfg.crawl.maxActionsPerRole) return "actions";
+        if (visited.size() - shellSkips >= cfg.crawl.maxPagesPerRole) return "pages";
+        return System.currentTimeMillis() - t0 > cfg.crawl.maxMinutesPerRole * 60000 ? "minutes" : null;
+    }
     static void addTo(Map<String, Set<String>> m, String k, String v) { m.computeIfAbsent(k, x -> new LinkedHashSet<>()).add(v); }
     static String squash(String t) { return t == null ? null : cut(t.replaceAll("\\s+", " "), 200000); }
 
@@ -642,7 +648,7 @@ class Crawl {
 
     /** 브라우저를 준비하고 로그인한다. 실패하면 sum.reason 에 이유가 남는다 */
     private boolean begin(Browser browser) {
-        t0 = System.currentTimeMillis();
+        t0 = sum.startedAt = System.currentTimeMillis();
         context = Har.open(browser, cfg, role);
         Guard.Who who = scopeGuard(context, cfg); who.role = role; who.onBlocked = this::hold; who.onRedirect = this::holdRedirect;
         context.setDefaultTimeout(5000);
@@ -692,6 +698,11 @@ class Crawl {
             String key = pageKey(url);
             if (!visited.add(key) && !forced.contains(url)) continue;
             visit(url, key);
+        }
+        sum.limit = limit(); sum.endedAt = System.currentTimeMillis();
+        if (sum.limit != null) { // 한도에 걸려 열지 못한 화면을 남긴다 (3.9.4)
+            sum.limitPage = state.page; String why = Missing.reason(sum.limit);
+            sum.unvisited = Stream.concat(queue.stream(), seedQueue.stream()).filter(u -> inScope(u, cfg.scope) && !deniedUrl(u)).map(Crawl::pageKey).filter(k -> !visited.contains(k)).distinct().map(k -> new Missing.Unvisited(role.name, k, why)).toList();
         }
         missingShots();
 
@@ -1190,6 +1201,7 @@ class Crawl {
 
     private void clickLoop(String here) {
         int perPage = 0; boolean hoverDone = false;
+        sum.unclicked.removeIf(u -> u.page().equals(state.page)); // 다시 온 화면은 새로 센다
         while (!outOfBudget() && perPage < cfg.crawl.maxClicksPerPage) {
             learnFrom(here);
             List<Item> items = marks();
@@ -1213,13 +1225,9 @@ class Crawl {
             java.util.function.Predicate<Item> inMenu = it -> menu != null && menu.set.contains(it.sig);
             List<Item> ordered = new ArrayList<>(items); // 방금 펼친 하위 메뉴 → 열린 메뉴 → 본문 → 나가기 버튼
             ordered.sort(Comparator.comparingInt(it -> menu != null && menu.inner.contains(it.sig) ? -1 : inMenu.test(it) ? 0 : has(cfg.EXIT, it.text) ? 2 : 1));
-            Item next = ordered.stream().filter(it -> {
-                String sc = it.inHeader ? "HEADER" : state.page; // 헤더와 사이드바는 사이트 전체에서 한 번만
-                if (!inMenu.test(it) && it.tplN >= 8 && classCount.getOrDefault(sc + "|tpl|" + it.tpl, 0) >= cfg.crawl.maxSameTemplate) return false; // 같은 틀이 많은 목록은 표본만
-                return !clicked.contains(sc + "|" + it.sig) && classCount.getOrDefault(sc + "|" + classOf(it.sig), 0) < cfg.crawl.maxSameKind && !dangerItem(it) && !(!it.popup && deferConsume && consume(it.text));
-            }).findFirst().orElse(null);
+            Item next = ordered.stream().filter(it -> toClick(it, inMenu.test(it))).findFirst().orElse(null);
             if (next == null && !hoverDone) { hoverDone = true; next = hover(items); }
-            if (next == null) break;
+            if (next == null) return;
             if (openHeader != null && !next.sig.equals(openHeader.t) && !openHeader.set.contains(next.sig)) { // 열린 메뉴 밖을 누르면 첫 클릭은 메뉴 닫기로만 먹힌다 → 먼저 닫는다
                 press("Escape"); sleep(page, 200);
                 Set<String> vis = sigs();
@@ -1233,7 +1241,7 @@ class Crawl {
             perPage++; actions++;
             String before = domSig(); int pop0 = popupLayers(), writes0 = state.writes.size(), w0 = writes0 + state.held;
             lastClick = next; lastHeldDel = state.heldDelete; lastTrail = new ArrayList<>(trail);
-            String label = next.text.isEmpty() ? next.sig.split("\\|")[0] : next.text;
+            String label = labelOf(next);
             state.action = (next.inForm && next.type.equals("submit") ? "submit:" : "click:") + label; // 폼의 제출 버튼은 클릭이 아니라 제출이다
             if (DEBUG) log("[debug] click " + next.sig + " (trail=" + trail.size() + ")");
             click(next, 2500);
@@ -1251,6 +1259,17 @@ class Crawl {
             Locator dialog = topDialog();
             if (cnt(dialog) > 0) dialogOpened(here, next, dialog); else inlineChanged(here, next, label, visible, pop0, w0);
         }
+        // 한도에 걸려 누르지 못한 요소를 남긴다 (3.9.4). 메뉴는 화면마다 나오므로 한 번만 적는다
+        String l = limit(), why = Missing.reason(l == null ? "actions" : l);
+        for (Item it : marks()) if (toClick(it, false) && (!it.inHeader || leftMenus.add(it.sig))) sum.unclicked.add(new Missing.Unclicked(role.name, state.page, labelOf(it), why));
+    }
+    private final Set<String> leftMenus = new HashSet<>();
+    private static String labelOf(Item it) { return it.text.isEmpty() ? it.sig.split("\\|")[0] : it.text; }
+    /** 아직 누르지 않았고 눌러 볼 요소인지 */
+    private boolean toClick(Item it, boolean inMenu) {
+        String sc = it.inHeader ? "HEADER" : state.page; // 헤더와 사이드바는 사이트 전체에서 한 번만
+        if (!inMenu && it.tplN >= 8 && classCount.getOrDefault(sc + "|tpl|" + it.tpl, 0) >= cfg.crawl.maxSameTemplate) return false; // 같은 틀이 많은 목록은 표본만
+        return !clicked.contains(sc + "|" + it.sig) && classCount.getOrDefault(sc + "|" + classOf(it.sig), 0) < cfg.crawl.maxSameKind && !dangerItem(it) && !(!it.popup && deferConsume && consume(it.text));
     }
     /** 더 누를 게 없으면 목록 행에 마우스를 올려 숨은 메뉴를 드러낸다 */
     private Item hover(List<Item> items) {

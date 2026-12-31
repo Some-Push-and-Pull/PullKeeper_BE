@@ -106,7 +106,10 @@ public class CrawlEngine {
 		}
 		readProgress(dir, roles, onProgress);
 		if (process.exitValue() != 0) {
-			throw new CrawlFailedException("엔진이 오류로 끝났습니다. 결과 폴더의 engine.log를 확인하세요.");
+			// 엔진이 이유를 알면 status.json의 error에 적는다
+			JsonNode status = read(dir.resolve("status.json"));
+			throw new CrawlFailedException(status == null || !status.has("error")
+					? "엔진이 오류로 끝났습니다. 결과 폴더의 engine.log를 확인하세요." : status.get("error").asString());
 		}
 		if (!Files.exists(dir.resolve("inventory.json"))) {
 			throw new CrawlFailedException("엔진이 결과를 남기지 않았습니다.");

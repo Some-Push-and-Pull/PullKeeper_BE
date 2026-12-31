@@ -42,6 +42,8 @@ public final class Model {
         /** 화면에서 읽은 링크와 눌러서 넘어간 이동 (3.5.3) */ @JsonIgnore public Set<Edges.Move> moves = new LinkedHashSet<>();
         /** 링크를 읽은 화면의 경로 틀 */ @JsonIgnore public Set<String> linkScreens = new HashSet<>();
         @JsonIgnore public Blank blank;
+        /** 크롤을 시작하고 끝낸 시각, 걸린 한도(pages, actions, minutes)와 그때의 화면 (3.9.4) */ @JsonIgnore public long startedAt, endedAt; @JsonIgnore public String limit, limitPage;
+        @JsonIgnore public List<Missing.Unvisited> unvisited = List.of(); @JsonIgnore public List<Missing.Unclicked> unclicked = new ArrayList<>();
     }
     /** 없는 주소를 연 화면의 모양 (3.1.5). status-404.json 한 줄 */
     @JsonInclude(JsonInclude.Include.ALWAYS)
@@ -59,7 +61,7 @@ public final class Model {
         public String role, page, action, url, method, postData, resBody, blockReason; public int status; public Long ts; public Integer timeMs, resSizeBytes; public Boolean resTruncated;
         public Map<String, String> reqHeaders, resHeaders; @JsonIgnore public Map<String, String> rawReqHeaders = Map.of();
     }
-    public static class ByRole { public int count; public Map<String, Integer> statuses = new LinkedHashMap<>(); public Set<String> urls = new LinkedHashSet<>(); }
+    public static class ByRole { public int count; public Map<String, Integer> statuses = new LinkedHashMap<>(); public Set<String> urls = new LinkedHashSet<>(); /** 자르기 전의 전체 주소. 비교에만 쓴다 */ @JsonIgnore public Set<String> allUrls = Set.of(); }
     public static class Endpoint {
         public String key, method, template, origin, bodyKind, /** FULL(요청과 응답), REQUEST_ONLY(막아서 요청만). VIEW-007 */ recordState; public boolean heldOnly, /** 화면이 부른 적 없고 주소를 짐작해 확인한 API. 화면 연결이 없다 */ probed;
         public Collection<String> query = new LinkedHashSet<>(), body = new LinkedHashSet<>(), headers = new LinkedHashSet<>(), responseKeys = new LinkedHashSet<>(), concreteUrls = new LinkedHashSet<>();

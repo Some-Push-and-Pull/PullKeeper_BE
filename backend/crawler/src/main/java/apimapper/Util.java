@@ -210,7 +210,8 @@ public final class Util {
         Consumer<Request> end = r -> { if (st.open.remove(r)) st.last = System.currentTimeMillis(); };
         c.onRequestFinished(end); c.onRequestFailed(end);
         c.onResponse(r -> ok(() -> {
-            String url = r.url(), m = r.request().method(); if (!Guard.apiScope(url, cfg) || isAsset(url) || isPolling(url)) return;
+            String url = r.url(), m = r.request().method(); if (!Guard.apiScope(url, cfg)) return;
+            Throttle.answered = true; if (isAsset(url) || isPolling(url)) return;
             Guard.Who w = Guard.who(c); String who = w.role == null ? "" : w.role.name, k = m + " " + url; int s = r.status();
             if (!Throttle.limited(s)) { Throttle.passed(who, m, url); w.limited.remove(k); }
             else if (Throttle.blocked(who, m, url, s, r.headers().get("retry-after"))) w.limited.add(k);
@@ -366,6 +367,7 @@ public final class Util {
             b.method(method, READ.contains(method) || body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body));
             f = c.sendAsync(b.build(), HttpResponse.BodyHandlers.ofByteArray());
             var r = f.get(timeoutMs, TimeUnit.MILLISECONDS); // 끝나지 않는 스트림도 시간 안에 끊는다
+            Throttle.answered = true;
             return new Res(r.statusCode(), r.headers().map(), new String(r.body(), StandardCharsets.UTF_8), (int) ((System.nanoTime() - t0) / 1_000_000), r.body().length);
         } catch (Exception e) { if (f != null) f.cancel(true); return new Res(0, Map.of(), ""); }
     }
