@@ -144,6 +144,12 @@ public class CrawlRun {
 		progressJson = progress;
 	}
 
+	/** 엔진이 알아낸 사이트 유형과 기술 스택 (3.1.1, 3.1.2) */
+	public void identifySite(SiteType type, Map<String, Object> techStack) {
+		siteType = type;
+		techStackJson = techStack;
+	}
+
 	public void done() {
 		status = CrawlRunStatus.DONE;
 		finishedAt = LocalDateTime.now();

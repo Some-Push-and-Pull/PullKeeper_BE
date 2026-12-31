@@ -112,6 +112,7 @@ public class CrawlResultSaver {
 		saveAccesses(found, endpointIds, roles, failedRoles, exchanges);
 		resourceOwnerSaver.save(dir, run.getId(), roles, failedNames);
 		screenEdgeSaver.save(dir, run.getId(), roles, failedNames, screenIds);
+		reader.readFingerprint(dir).ifPresent(f -> run.identifySite(f.siteType(), f.toTechStackJson()));
 		log.info("엔진 결과 저장 runId={} 화면={} API={} 역할={}", run.getId(), screenIds.size(), found.size(), roles.all().size());
 	}
 
