@@ -41,6 +41,12 @@ class EngineResultReader {
 				? List.of(read(dir, "resource-owners.json", ResourceOwnerSaver.Owner[].class)) : List.of();
 	}
 
+	/** 화면 이동. 예전 결과면 파일이 없음 */
+	List<ScreenEdgeSaver.Edge> readEdges(Path dir) {
+		return Files.exists(dir.resolve("screen-edges.json"))
+				? List.of(read(dir, "screen-edges.json", ScreenEdgeSaver.Edge[].class)) : List.of();
+	}
+
 	private <T> T read(Path dir, String name, Class<T> type) {
 		try {
 			return json.readValue(Files.readString(dir.resolve(name)), type);

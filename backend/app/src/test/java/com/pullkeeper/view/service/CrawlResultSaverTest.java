@@ -18,12 +18,14 @@ import com.pullkeeper.view.entity.EndpointSource;
 import com.pullkeeper.view.entity.Exchange;
 import com.pullkeeper.view.entity.ExchangeKind;
 import com.pullkeeper.view.entity.Screen;
+import com.pullkeeper.view.entity.ScreenEdge;
 import com.pullkeeper.view.entity.ScreenRoleView;
 import com.pullkeeper.view.repository.EndpointParamRepository;
 import com.pullkeeper.view.repository.EndpointRepository;
 import com.pullkeeper.view.repository.EndpointRoleAccessRepository;
 import com.pullkeeper.view.repository.EndpointSourceRepository;
 import com.pullkeeper.view.repository.ResourceOwnerRepository;
+import com.pullkeeper.view.repository.ScreenEdgeRepository;
 import com.pullkeeper.view.repository.ScreenRepository;
 import com.pullkeeper.view.repository.ScreenRoleViewRepository;
 import java.nio.file.Files;
@@ -339,6 +341,26 @@ class CrawlResultSaverTest {
 		assertThatThrownBy(this::save).isInstanceOf(ResultSaveException.class).hasMessageContaining("screen-access.json");
 	}
 
+	@Test
+	@DisplayName("화면 이동 파일이 있으면 같은 실행의 화면 번호로 저장하고, 없으면 나머지만 저장한다")
+	void savesEdges() throws Exception {
+		save();
+		assertThat(all(ScreenEdge.class)).isEmpty();
+		stored.clear();
+		Files.writeString(dir.resolve("screen-edges.json"), """
+				[{"role":"role1#11","from":"/","to":"/admin","viaGlobalMenu":false,"isRedirect":false},
+				 {"role":"role3#31","from":"/","to":"/admin","viaGlobalMenu":false,"isRedirect":false}]
+				""");
+		save();
+		Map<String, Long> ids = new LinkedHashMap<>();
+		all(Screen.class).forEach(screen -> ids.put(screen.getRouteTemplate(), screen.getId()));
+		assertThat(all(ScreenEdge.class)).singleElement().satisfies(edge -> {
+			assertThat(edge.getFromScreenId()).isEqualTo(ids.get("/"));
+			assertThat(edge.getToScreenId()).isEqualTo(ids.get("/admin"));
+			assertThat(edge.getTargetRoleId()).isEqualTo(ADMIN);
+		});
+	}
+
 	private void save() throws Exception {
 		Files.writeString(dir.resolve("inventory.json"), inventory);
 		Files.writeString(dir.resolve("03-crawls.json"), crawls);
@@ -351,7 +373,8 @@ class CrawlResultSaverTest {
 				repository(ScreenRoleViewRepository.class), repository(EndpointRepository.class),
 				repository(EndpointSourceRepository.class), repository(EndpointParamRepository.class),
 				repository(EndpointRoleAccessRepository.class), exchangeSaver,
-				new ResourceOwnerSaver(new EngineResultReader(json), repository(ResourceOwnerRepository.class)))
+				new ResourceOwnerSaver(new EngineResultReader(json), repository(ResourceOwnerRepository.class)),
+				new ScreenEdgeSaver(new EngineResultReader(json), repository(ScreenEdgeRepository.class)))
 				.save(CrawlRun.builder().id(1L).projectId(1L).configSnapshotJson(SNAPSHOT).resultDir(dir.toString()).build());
 	}
 
