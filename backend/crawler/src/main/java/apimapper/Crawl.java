@@ -862,7 +862,7 @@ class Crawl {
         if (!cfg.crawl.screenshots || screens.containsKey(key)) return;
         if (missingScreen()) { if (notFound.add(key)) log("[crawl:" + role.name + "] 없는 화면이라 캡처하지 않음: " + key); return; }
         notFound.remove(key);
-        shot(page, cfg, screens, role.name, key, key.replaceAll("[^A-Za-z0-9_{}-]+", "_").replaceAll("^_+|_+\\z", ""));
+        shot(page, cfg, screens, role.name, key, shotName(key));
         if (screens.containsKey(key)) sum.shotAt.put(key, java.time.LocalDateTime.now(java.time.ZoneId.of("Asia/Seoul")).format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss")));
     }
     private boolean missingScreen() { return lastStatus == 404 || loadMiss || says("404") || blank.words != null && alike(words(), blank.words); }
@@ -1089,6 +1089,8 @@ class Crawl {
             if (old == null || old.equals(key)) return n;
         }
     }
+    /** 캡처 파일의 이름. 화면 주소에 든 비밀번호는 먼저 가린다. 이름에 남으면 결과 파일에 적은 경로와도 달라진다 */
+    static String shotName(String key) { return Mask.text(key).replaceAll("[^A-Za-z0-9_{}-]+", "_").replaceAll("^_+|_+\\z", ""); }
     static void shot(Page page, Cfg cfg, Map<String, String> screens, String role, String key, String base) {
         ok(() -> {
             Path dir = cfg.out.resolve("screens").resolve(role);
