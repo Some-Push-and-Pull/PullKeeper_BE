@@ -190,6 +190,7 @@ java -cp crawler/target/crawler.jar com.microsoft.playwright.CLI install chromiu
 - **실행할 수 있는 웹:** `.env`의 `RUNNABLE_HOSTS`에 적은 호스트만 된다. 허락받은 실습용 웹만 넣는다.
 - **순서:** 한 번에 하나만 돌고 나머지는 대기한다 (`CrawlWorker`).
 - **중단:** 90분이 넘거나, 크롤 중에 10분 동안 기록이 없으면 엔진과 크로미움을 끄고 실패로 표시한다 (`CrawlEngine`). 시간은 `application.yaml`에서 바꾼다.
+- **접속할 수 없는 웹:** 수집이 끝날 때까지 대상 웹이 한 번도 답하지 않으면 엔진이 `status.json`의 `error`에 이유를 적고 오류로 끝난다. 서버는 그 이유로 실패 처리하고 이전 결과를 그대로 둔다. 401이나 500처럼 오류로라도 답하면 실패로 보지 않는다.
 - **결과:** 사용자 폴더의 `pullkeeper-results`에 실행마다 폴더가 생긴다. 토큰이 그대로 들어 있으니 팀 밖으로 보내지 않는다. 비밀번호가 든 `config.json`은 실행이 끝나면 지운다.
 
 **남은 일**

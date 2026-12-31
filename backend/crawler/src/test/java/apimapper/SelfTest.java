@@ -429,6 +429,20 @@ public class SelfTest {
         System.out.println("ok 429, 503 이 나오면 기다렸다가 다시 보냄");
     }
 
+    /** 대상 웹이 한 번도 답하지 않으면 이유를 남기고 오류로 끝낸다 (2.1.1). 오류 응답이라도 오면 끝까지 돈다 */
+    static void unreachable() throws Exception {
+        for (int status : new int[]{0, 500}) {
+            var s = srv(x -> send(x, status, "x")); int port = s.getAddress().getPort(); if (status == 0) s.stop(0);
+            java.nio.file.Path out = java.nio.file.Files.createTempDirectory("unreachable"), file = out.resolve("config.json");
+            Util.M.writeValue(file.toFile(), Map.of("target", "http://127.0.0.1:" + port + "/", "outDir", out.toString(), "roles", List.of(Map.of("name", "anonymous", "level", 0)), "crawl", Map.of("readOnly", true), "discover", Map.of("useKatana", false)));
+            Main.cfg = Cfg.load(file); Guard.active = Main.cfg; Throttle.begin(Main.cfg);
+            String why = null; try { Main.run(); } catch (IllegalStateException e) { why = e.getMessage(); }
+            eq(why, status == 0 ? Main.UNREACHABLE : null); eq(java.nio.file.Files.exists(out.resolve("inventory.json")), status != 0);
+            Main.cfg = null; Guard.active = null; if (status != 0) s.stop(0);
+        }
+        System.out.println("ok 접속할 수 없는 웹은 오류로 끝냄");
+    }
+
     static int rgb(java.awt.image.BufferedImage i, int x, int y) { return i.getRGB(x, y) & 0xffffff; }
     /** 비슷한 색인지. JPG 는 색이 조금 달라진다 */
     static boolean near(int a, int b) { for (int k = 0; k < 24; k += 8) if (Math.abs((a >> k & 255) - (b >> k & 255)) > 12) return false; return true; }
@@ -792,7 +806,7 @@ public class SelfTest {
         eq(Crawl.fileFor(d, "/board/notice", "board_notice"), "board_notice"); eq(Crawl.fileFor(d, "/board/NOTICE", "board_NOTICE"), "board_NOTICE-2"); eq(Crawl.fileFor(d, "/board/notice", "board_notice"), "board_notice");
         System.out.println("ok 대소문자만 다른 화면의 캡처 이름");
 
-        guard();
+        guard(); unreachable();
         mask();
         stack(); site();
         docs(); access(); shots();

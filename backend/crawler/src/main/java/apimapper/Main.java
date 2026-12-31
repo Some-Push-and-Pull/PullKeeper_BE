@@ -19,6 +19,7 @@ public final class Main {
     static final TypeReference<List<Exchange>> XS = new TypeReference<>() {}; static final TypeReference<List<Summary>> CS = new TypeReference<>() {};
     static final Pattern PRIV = rx("rank|role|admin|level|grade|perm|authori|privilege|group");
     static final Pattern STD = rx("^(authorization|cookie|content-type|content-length|accept|accept-language|accept-encoding|user-agent|referer|origin|host|connection|cache-control|pragma|sec-|x-requested-with|x-xsrf-token|x-csrf-token|if-|priority|upgrade-insecure|dnt|traceparent|x-request-id|x-trace)");
+    static final String UNREACHABLE = "대상 웹에 접속할 수 없습니다. 대상 URL이 맞는지, 웹이 켜져 있는지 확인하세요.";
     static Path f(String n) { return cfg.out.resolve(n); }
 
     public static void main(String[] args) {
@@ -186,6 +187,10 @@ public final class Main {
             if (cfg.discover.useKatana) df.katana = Discover.katana(cfg);
             writeJson(f("01-fingerprint.json"), fp); writeJson(f("02-discovered.json"), df);
             crawl(df.discovered, df.katana);
+            if (!Throttle.answered && !Guard.excluded(cfg.target, cfg)) { // 한 번도 답하지 않았으면 빈 결과로 끝내지 않는다 (2.1.1)
+                Progress.put("error", UNREACHABLE);
+                throw new IllegalStateException(UNREACHABLE);
+            }
         } else {
             fp = M.readValue(f("01-fingerprint.json").toFile(), Fp.class); df = M.readValue(f("02-discovered.json").toFile(), DiscFile.class);
             exchanges = readJson(f("03-exchanges.json"), XS, List.of()); crawls = readJson(f("03-crawls.json"), CS, List.of()); oldForms = readJson(f("forms.json"), new TypeReference<List<FormLog>>() {}, List.of()); Har.begin(cfg, r -> false);
