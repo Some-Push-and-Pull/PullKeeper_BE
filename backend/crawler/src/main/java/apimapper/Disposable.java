@@ -108,8 +108,13 @@ final class Disposable {
     /** 가입한 뒤 다른 화면으로 보내는 웹은 응답만으로 성공인지 알 수 없어, 새 계정으로 로그인해 본다 */
     private boolean canLogin() {
         Crawl c = session(); c.state.page = "signup"; c.state.action = "login";
-        try { return Auth.login(c.context, cfg, acct).ok(); } finally { Har.close(c.context); }
+        try { // 로그인 화면에 그대로 있으면 실패다. 로그인해도 주소가 같은 웹이 있어 비밀번호 칸이 하나인지도 본다 (둘 이상이면 비밀번호 변경 화면)
+            Auth.Result r = Auth.login(c.context, cfg, acct); return r.ok() && !(place(r.page().url()).equals(place(r.loginUrl())) && cnt(r.page().locator("input[type=password]:visible")) == 1);
+        } finally { Har.close(c.context); }
     }
+
+    /** 물음표 뒤를 뗀 주소. 실패하면 /signin?error 처럼 붙이는 웹이 있다 */
+    private static String place(String url) { return url.replaceFirst("\\?[^#]*", ""); }
 
     /** 일회용으로 체크한 계정으로 실행한다. 새로 가입하지 않는다 (3.3.7) */
     Summary run(List<String> seeds, List<String> focus, Cfg.Role checked) {
