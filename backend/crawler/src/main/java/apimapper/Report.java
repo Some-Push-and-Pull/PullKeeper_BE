@@ -47,7 +47,7 @@ final class Report {
         writeJson(out.resolve("crawl-stats.json"), stats);
         List<String> rn = roles.stream().map(r -> r.name).toList();
         StringBuilder csv = new StringBuilder("\ufeffmethod,path"); rn.forEach(r -> csv.append(",").append(r).append("_seen,").append(r).append("_replay"));
-        for (Row w : rp.results) { csv.append("\n").append(w.method).append(",").append(w.template); for (String r : rn) { Cell c = w.roles.get(r); csv.append(",").append(c != null && truthy(c.observed) ? "Y" : "").append(",").append(c == null || c.result == null ? "" : c.result); } }
+        for (Row w : rp.results) { if (truthy(w.peer)) continue; csv.append("\n").append(w.method).append(",").append(w.template); for (String r : rn) { Cell c = w.roles.get(r); csv.append(",").append(c != null && truthy(c.observed) ? "Y" : "").append(",").append(c == null || c.result == null ? "" : c.result); } }
         Files.writeString(out.resolve("matrix.csv"), Mask.text(csv.toString()));
 
         Map<String, Endpoint> by = new HashMap<>(); inv.forEach(e -> by.put(e.key, e));
@@ -61,6 +61,7 @@ final class Report {
 
         StringBuilder mx = new StringBuilder();
         for (Row w : rp.results) {
+            if (truthy(w.peer)) continue; // 같은 API 가 두 줄로 나오지 않게 한다
             Endpoint e = by.get(w.key); Sample s = e.samples.get(0);
             mx.append("<tr><td class=\"m ").append(w.method).append("\">").append(w.method).append("</td><td class=\"p\">").append(flagged.contains(w.key) ? "<span class=\"flag\">!</span>" : "")
                     .append("<details><summary>").append(esc(w.template)).append("</summary><div class=\"det\"><b>query</b> ").append(esc(dash(e.query))).append("<br><b>body(").append(esc(e.bodyKind == null ? "-" : e.bodyKind)).append(")</b> ").append(esc(dash(e.body)))

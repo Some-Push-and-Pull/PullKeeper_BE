@@ -75,7 +75,7 @@ public final class Model {
         public Map<String, String> reqHeaders, resHeaders; public String postData, resBody; public Long ts; public Integer timeMs, resSizeBytes; public Boolean resTruncated;
     }
     public static class Tamper { public String role, header, value, result; public int status; }
-    public static class Row { public String key, method, template, sampleUrl, sampleRole; public Map<String, Cell> roles = new LinkedHashMap<>(); public List<Tamper> tamper = new ArrayList<>(); public Boolean held, destructive; }
+    public static class Row { public String key, method, template, sampleUrl, sampleRole; public Map<String, Cell> roles = new LinkedHashMap<>(); public List<Tamper> tamper = new ArrayList<>(); public Boolean held, destructive, /** 같은 직급의 다른 계정이 본 주소를 다시 부른 줄. sampleRole 이 그 주소를 본 계정이다. 그 외에는 적지 않는다 */ peer; }
     public static class ProbeRow { public String template, source, url, /** 주소만 찾은 API 면 ADDRESS_ONLY */ recordState, /** 막아서 부르지 않은 이유 */ blockReason; public Map<String, Cell> roles = new LinkedHashMap<>(); public boolean exists; /** 401 이나 500번대만 와서 있는지 알 수 없음. 그 외에는 적지 않는다 */ public Boolean inconclusive; @JsonIgnore public List<Exchange> calls = Collections.synchronizedList(new ArrayList<>()); }
     public static class ReplayResult { public List<Row> results = new ArrayList<>(); public List<ProbeRow> probes = new ArrayList<>(); public String anyAuthRole; @JsonIgnore public List<Exchange> probeExchanges = new ArrayList<>(); }
     public static class Issue { public String severity, type, endpoint, role, url, detail; Issue() {} Issue(String s, String t, String e, String r, String u, String d) { severity = s; type = t; endpoint = e; role = r; url = u; detail = d; } }

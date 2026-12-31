@@ -57,11 +57,16 @@ public class SelfTest {
         w.login = false; eq(why(c, w, "POST", b + "/auth/refresh"), null); eq(why(c, w, "DELETE", b + "/sessions/3"), Guard.DANGEROUS);
         System.out.println("ok 막는 이유와 도구가 만든 데이터");
     }
-    static void mask() {
+    static void mask() throws Exception {
         Mask.add("Ab1!x/y z&\"q"); Mask.add("admin");
         for (String s : List.of("p=Ab1!x/y z&\"q", "p=Ab1%21x%2Fy+z%26%22q", "p=Ab1!x%2fy%20z%26%22q", "{\"k\":\"Ab1!x/y z&\\\"q\"}")) eq(Mask.text(s).contains("[가림:비밀번호:12]") && !Mask.text(s).contains("Ab1"), true);
         eq(Mask.text("{\"newPassword\":\"zz\",\"token\":\"t\"}"), "{\"newPassword\":\"[가림:비밀번호:2]\",\"token\":\"t\"}");
         eq(Mask.content("/api/admin?id=admin&pwd=1234"), "/api/admin?id=[가림:비밀번호:5]&pwd=[가림:비밀번호:4]"); eq(Mask.text("role admin"), "role admin");
+        // 화면 주소는 JSON 의 이름 자리에도 쓴다
+        String page = "/reset/Zq9!kept_pw"; Mask.add("Zq9!kept_pw"); Model.Endpoint e = new Model.Endpoint(); e.pages.put(page, List.of("load")); Model.Summary sum = new Model.Summary(); sum.screens.put(page, "1.png");
+        for (Object o : List.of(e, sum, Map.of("paths", Map.of(page, Map.of())), Util.M.convertValue(Map.of(page, List.of(1)), Object.class))) { String j = Util.OUT.writeValueAsString(o); eq(j.contains("kept_pw"), false); eq(j.contains("\"/reset/[가림:비밀번호:11]\":"), true); }
+        Mask.add("Kept2026Word"); eq(Crawl.shotName(page), "reset_11"); eq(Crawl.shotName("/reset/Kept2026Word"), "reset_12"); eq(Crawl.shotName("/orders/{id}?tab=1"), "orders_{id}_tab_1"); // 캡처 파일의 이름
+        eq(Util.OUT.writeValueAsString(Map.of("/admin/users", 1)), "{\"/admin/users\":1}");
         System.out.println("ok 비밀번호 가리기");
     }
 
@@ -543,6 +548,29 @@ public class SelfTest {
         System.out.println("ok 401 이나 500 이 먼저 와도 다른 주소로 확인");
     }
 
+    /** 같은 직급의 계정끼리 서로의 주소를 부른다. 직접 본 주소와 저장 요청은 더 부르지 않는다 */
+    static void peers() throws Exception {
+        List<String> calls = Collections.synchronizedList(new ArrayList<>());
+        var s = srv(x -> { String who = String.valueOf(x.getRequestHeaders().getFirst("authorization")), u = x.getRequestURI().toString(); if (u.startsWith("/api")) calls.add(who + " " + x.getRequestMethod() + " " + u);
+            x.getResponseHeaders().add("content-type", "application/json"); send(x, u.startsWith("/api/safe/") && !u.endsWith("/" + Map.of("boss", 1, "a", 2, "b", 3).getOrDefault(who, 0)) ? 403 : 200, "{\"id\":1}"); });
+        Cfg c = new Cfg(); c.target = "http://127.0.0.1:" + s.getAddress().getPort() + "/"; c.scope = List.of("127.0.0.1"); c.replay.tamperHeaders = false; c.replay.allowUnsafeMethods = true; Guard.active = c;
+        Map<String, Replay.AuthInfo> auth = new HashMap<>();
+        for (String n : List.of("anon0", "boss3", "a1", "b1")) { var r = new Cfg.Role(); r.name = n.substring(0, n.length() - 1); r.level = n.charAt(n.length() - 1) - '0'; c.roles.add(r); var i = new Replay.AuthInfo(); if (r.level > 0) i.authorization = r.name; auth.put(r.name, i); }
+        List<Model.Exchange> xs = new ArrayList<>();
+        for (String l : List.of("boss GET order/1", "a GET order/2", "b GET order/3", "boss GET safe/1", "a GET safe/2", "b GET safe/3", "a GET board/5", "b GET board/5", "a GET note/7", "a GET note/7", "a GET note/8", "b GET note/7", "a POST memo/2", "b POST memo/3", "a GET list", "b GET list")) {
+            String[] p = l.split(" "); var x = new Model.Exchange(); x.role = p[0]; x.page = "/"; x.action = "load"; x.method = p[1]; x.url = c.target + "api/" + p[2]; x.status = 200; x.resBody = "{\"id\":1}"; x.reqHeaders = Map.of(); xs.add(x);
+        }
+        var inv = Normalize.buildInventory(xs); var rp = new Replay(c, c.roles, auth).run(inv, List.of());
+        java.util.function.Function<String, List<String>> rows = k -> rp.results.stream().filter(r -> Util.truthy(r.peer) && r.template.contains(k)).flatMap(r -> r.roles.entrySet().stream().map(e -> e.getKey() + ">" + r.sampleRole + " " + e.getValue().url.replaceFirst(".*/", "") + " " + e.getValue().status)).sorted().toList();
+        eq(rows.apply("order"), List.of("a>b 3 200", "b>a 2 200")); eq(rows.apply("safe"), List.of("a>b 3 403", "b>a 2 403"));
+        eq(rows.apply("note"), List.of("b>a 8 200")); // 샘플 두 개가 모두 7번이어도 8번을 찾는다
+        eq(rows.apply("board"), List.of()); eq(rows.apply("memo"), List.of()); eq(rows.apply("list"), List.of());
+        eq(calls.size(), new HashSet<>(calls).size()); eq(calls.stream().filter(x -> x.contains("POST")).count(), 4L); // 같은 요청을 두 번 보내지 않는다
+        eq(Replay.findIssues(c.roles, inv, rp).stream().filter(i -> i.type.contains("IDOR")).map(i -> i.endpoint + " " + i.role + " " + i.url.replaceFirst(".*/", "")).filter(x -> x.startsWith("GET")).sorted().toList(), List.of("GET /api/note/{id} b 8", "GET /api/order/{id} a 3", "GET /api/order/{id} b 2"));
+        Guard.active = null; s.stop(0);
+        System.out.println("ok 같은 직급의 계정끼리 서로의 주소를 부름");
+    }
+
     /** 역할마다 HAR 원문 저장: 요청 수 비교, 비밀번호 가리기, 잘린 본문, 순서, 저장 실패 */
     static void har() throws Exception {
         String pw = "Har#Pass-77&x"; Mask.add(pw); byte[] png = ("\u0089PNG\u00ff\u0000" + pw + "\u00fe").getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
@@ -709,7 +737,7 @@ public class SelfTest {
         mask();
         stack(); site();
         docs(); access(); shots();
-        replay(); safe(true); safe(false); forms(true); forms(false); har(); screens("/login"); screens("/signin"); edges(); origin(); throttled();
+        replay(); peers(); safe(true); safe(false); forms(true); forms(false); har(); screens("/login"); screens("/signin"); edges(); origin(); throttled();
 
         OwnersTest.run();
 
