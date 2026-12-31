@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class SelfTest {
     static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError(a + " != " + b); }
     /** 놓쳤을 수 있는 것 (3.9.4): 부르지 않은 주소만 후보로 남기고, 새 API 가 더 늘지 않은 때를 찾는다 */
+    static Model.Cell cell(String result) { var c = new Model.Cell(); c.result = result; return c; }
     static void missing() throws Exception {
         Model.Endpoint post = new Model.Endpoint(); post.key = "POST /api/send"; post.template = "/api/send"; Model.Endpoint probed = new Model.Endpoint(); probed.key = "GET /api/export"; probed.template = "/api/export"; probed.probed = true;
         List<Model.Candidate> cs = new ArrayList<>(); for (String t : List.of("/api/send", "/api/export", "/api/ghost", "/api/word")) { var c = new Model.Candidate(); c.template = t; c.source = "js-bundle"; c.dictionary = t.endsWith("word"); cs.add(c); }
@@ -20,6 +21,9 @@ public class SelfTest {
         java.util.function.Supplier<Missing.Estimate> find = () -> Missing.find(List.of(s), List.of(x), List.of(post, probed), cs, List.of(gone), List.of());
         var e = find.get();
         eq(e.candidates().stream().map(Missing.Unlisted::path).toList(), List.of("/api/export"));
+        gone.roles.put("anonymous", cell("DENY_401")); gone.roles.put("b", cell("DENY_REDIRECT")); eq(find.get().candidates().size(), 1); // 401 과 로그인 이동은 빼고 본다
+        gone.roles.remove("a"); eq(find.get().candidates().size(), 2); gone.roles.put("a", none); // 모두 막혔으면 있는지 몰라 남긴다
+        post.template = "/api/docs/{uuid}"; cs.get(1).template = "/api/docs/{id}"; eq(find.get().candidates().stream().map(Missing.Unlisted::path).toList(), List.of("/api/send")); // 변수 이름만 다르면 같은 주소
         eq(e.discovery().size(), 10); eq(e.discovery().get(0).total(), 0); eq(e.discovery().get(1).newApis(), 1); eq(e.discovery().get(9).total(), 1);
         eq(e.saturatedAt(), "1970-01-01T00:06:30Z"); s.endedAt = 200_000; eq(find.get().saturatedAt(), "1970-01-01T00:03:20Z"); // 5분이 지나기 전에 끝나면 끝난 때
         s.limit = "pages"; s.limitPage = "/b"; eq(find.get().saturatedAt(), null); eq(find.get().budget(), List.of(new Missing.Budget("a", "pages", "/b")));
