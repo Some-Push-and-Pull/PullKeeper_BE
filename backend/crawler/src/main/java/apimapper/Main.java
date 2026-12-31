@@ -71,7 +71,6 @@ public final class Main {
         if (cfg.crawl.crawlOrder.equals("high-first")) order.sort(Comparator.<Cfg.Role>comparingInt(r -> r.level == 0 ? 0 : 1).thenComparingInt(r -> -r.level));
         List<Cfg.Role> todo = order.stream().filter(r -> roleFilter == null || roleFilter.contains(r.name)).toList();
         Done[] done = new Done[todo.size()]; Object lock = new Object();
-        AtomicReference<CompletableFuture<Void>> dispT = new AtomicReference<>(); Done[] disp = new Done[1];
         IntConsumerX one = i -> {
             List<Exchange> sink = new ArrayList<>(); Summary s;
             try (Session b = new Session(cfg)) { s = new Crawl(cfg, todo.get(i), sink).run(b.browser, seeds); }
@@ -82,22 +81,19 @@ public final class Main {
                 writeJson(f("03-exchanges.json"), xs); writeJson(f("03-crawls.json"), cs); saveForms();
             }
         };
-        Runnable startDisp = () -> { // 첫 로그인 계정이 끝나면 바로 시작해 남은 계정, 상태 변경 단계와 겹쳐 돈다
-            synchronized (lock) {
-                if (dispT.get() != null || !cfg.crawl.disposableAccount || checked() != null || roleFilter != null && !roleFilter.contains("disposable")) return;
-                List<String> focus = focus(Arrays.stream(done).filter(Objects::nonNull).map(Done::sum).toList());
-                log("[disposable] 시작 (먼저 들를 화면 " + focus.size() + "개)");
-                dispT.set(thread("disposable", () -> { try (Session b = new Session(cfg)) { List<Exchange> sink = new ArrayList<>(); disp[0] = new Done(sink, new Disposable(cfg, b.browser, sink).run(seeds, focus)); } }));
-            }
-        };
         int at = 0;
         while (at < todo.size() && todo.get(at).username == null) { Progress.stage("crawl:" + todo.get(at).name); int i = at++; thread(todo.get(i).name, () -> one.accept(i)).join(); }
         if (at < todo.size()) Progress.stage("crawl:" + todo.subList(at, todo.size()).stream().map(r -> r.name).collect(Collectors.joining("+")));
         AtomicInteger next = new AtomicInteger(at);
-        CompletableFuture.allOf(IntStream.range(0, Math.max(1, cfg.crawl.parallelRoles)).mapToObj(w -> thread("crawl-" + w, () -> { for (int i; (i = next.getAndIncrement()) < todo.size(); ) { one.accept(i); startDisp.run(); } })).toArray(CompletableFuture[]::new)).join();
-        startDisp.run();
+        CompletableFuture.allOf(IntStream.range(0, Math.max(1, cfg.crawl.parallelRoles)).mapToObj(w -> thread("crawl-" + w, () -> { for (int i; (i = next.getAndIncrement()) < todo.size(); ) { one.accept(i); } })).toArray(CompletableFuture[]::new)).join();
         for (Done d : done) { exchanges.addAll(d.sink); crawls.add(d.sum); }
         openRest(todo);
+        Done[] disp = new Done[1]; CompletableFuture<Void> signup = null;
+        if (cfg.crawl.disposableAccount && checked().isEmpty() && (roleFilter == null || roleFilter.contains("disposable"))) { // 모든 역할의 화면을 둘러본 뒤에 가입한다. 상태 변경 단계와는 함께 돈다
+            List<String> focus = focus(crawls);
+            log("[disposable] 시작 (먼저 들를 화면 " + focus.size() + "개)");
+            signup = thread("disposable", () -> { try (Session b = new Session(cfg)) { List<Exchange> sink = new ArrayList<>(); disp[0] = new Done(sink, new Disposable(cfg, b.browser, sink).run(seeds, focus)); } });
+        }
 
         if (!cfg.crawl.consumeKeywords.isEmpty() && !cfg.crawl.readOnly) { // 안전 모드에서는 크롤 중의 모의 실행이 이미 기록했다. 상태 변경 단계: 미뤄 둔 수락, 거절, 반려, 마감을 권한마다 실행 (재검증 전)
             Progress.stage("disposable");
@@ -111,13 +107,12 @@ public final class Main {
             } }).join();
             writeJson(f("03-exchanges.json"), exchanges);
         }
-        if (dispT.get() != null) {
-            dispT.get().join();
+        if (signup != null) {
+            signup.join();
             exchanges.addAll(disp[0].sink); crawls.add(disp[0].sum);
             writeJson(f("03-exchanges.json"), exchanges); writeJson(f("03-crawls.json"), crawls);
         }
-        Cfg.Role c = checked();
-        if (c != null && !onlyOne(c)) { // 같은 역할에 다른 계정이 있으면 권한 확인 전에 실행한다
+        for (Cfg.Role c : checked()) if (!onlyOne(c)) { // 같은 역할에 다른 계정이 있으면 권한 확인 전에 실행한다
             c.spent = true;
             useChecked(c, disc, kat, exchanges);
             writeJson(f("03-exchanges.json"), exchanges);
@@ -166,11 +161,10 @@ public final class Main {
         known.stream().flatMap(c -> c.pwPages.stream()).forEach(u -> { if (!u.equals(loginKey) && !focus.contains(u) && focus.size() < 16) focus.add(u); });
         return focus;
     }
-    /** 일회용으로 체크한 계정 하나 (3.3.7). 같은 역할에 다른 계정이 남는 것을 먼저 고른다. 없으면 null */
-    static Cfg.Role checked() {
-        if (!cfg.crawl.disposableAccount || roleFilter != null) return null;
-        List<Cfg.Role> l = cfg.roles.stream().filter(r -> r.username != null && cfg.crawl.disposableRoles.contains(r.name)).toList();
-        return l.stream().filter(r -> !onlyOne(r)).findFirst().orElse(l.isEmpty() ? null : l.get(0));
+    /** 일회용으로 체크한 계정 (3.3.7) */
+    static List<Cfg.Role> checked() {
+        if (!cfg.crawl.disposableAccount || roleFilter != null) return List.of();
+        return cfg.roles.stream().filter(r -> r.username != null && cfg.crawl.disposableRoles.contains(r.name)).toList();
     }
     static boolean onlyOne(Cfg.Role r) { return cfg.roles.stream().noneMatch(o -> o != r && o.username != null && o.level == r.level && !cfg.crawl.disposableRoles.contains(o.name)); }
     static void useChecked(Cfg.Role c, Discovered disc, Katana kat, List<Exchange> to) {
@@ -229,8 +223,7 @@ public final class Main {
             Progress.stage("destructive");
             thread("destructive", () -> destructive(roles, late)).join();
         }
-        Cfg.Role last = checked();
-        if (last != null && onlyOne(last) && !noDestructive && (only == null || only.equals("destructive"))) useChecked(last, df.discovered, df.katana, late); // 역할에 하나뿐인 계정은 권한 확인이 끝난 뒤에
+        if (!noDestructive && (only == null || only.equals("destructive"))) for (Cfg.Role last : checked()) if (onlyOne(last)) useChecked(last, df.discovered, df.katana, late); // 역할에 하나뿐인 계정은 권한 확인이 끝난 뒤에
         if (!late.isEmpty()) writeJson(f("05-destructive-exchanges.json"), late);
         if (!Crawl.FORMS.isEmpty()) saveForms();
         List<Exchange> extra = !late.isEmpty() ? late : readJson(f("05-destructive-exchanges.json"), XS, List.of());

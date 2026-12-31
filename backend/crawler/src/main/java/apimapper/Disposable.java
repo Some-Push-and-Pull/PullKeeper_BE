@@ -97,12 +97,18 @@ final class Disposable {
                 Locator b = page.locator("button[type=submit]:visible, input[type=submit]:visible").first();
                 if (cnt(b) > 0) ok(() -> b.click(Crawl.co(5000))); else ok(() -> page.locator("input[type=password]:visible").last().press("Enter"));
                 settle(page, 5000); sleep(page, 800);
-                ok = c.state.writes.subList(mark, c.state.writes.size()).stream().anyMatch(w -> w.status < 300);
+                ok = c.state.writes.subList(mark, c.state.writes.size()).stream().anyMatch(w -> w.status < 300) || canLogin();
             }
         }
         Har.close(c.context);
         log("[disposable] 회원가입 " + (ok ? "성공" : "실패") + ": " + acct.username);
         return ok;
+    }
+
+    /** 가입한 뒤 다른 화면으로 보내는 웹은 응답만으로 성공인지 알 수 없어, 새 계정으로 로그인해 본다 */
+    private boolean canLogin() {
+        Crawl c = session(); c.state.page = "signup"; c.state.action = "login";
+        try { return Auth.login(c.context, cfg, acct).ok(); } finally { Har.close(c.context); }
     }
 
     /** 일회용으로 체크한 계정으로 실행한다. 새로 가입하지 않는다 (3.3.7) */
