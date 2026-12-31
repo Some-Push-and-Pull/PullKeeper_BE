@@ -135,7 +135,7 @@ final class Replay {
         Sample sm = (good.isEmpty() ? usable : good).stream().sorted((a, b) -> level.get(b.role) - level.get(a.role)).findFirst().get(); // 가장 높은 권한이 성공한 샘플
         row.sampleUrl = sm.url; row.sampleRole = sm.role;
         boolean safe = READ.contains(ep.method);
-        boolean wanted = cfg.replay.methods.stream().anyMatch(m -> m.equalsIgnoreCase(ep.method)) || cfg.replay.allowUnsafeMethods && !safe && !ep.method.equals("DELETE") && !has(NEVER, ep.template);
+        boolean wanted = listed(ep.method) || cfg.replay.allowUnsafeMethods && !safe && !ep.method.equals("DELETE") && !has(NEVER, ep.template);
         boolean testable = wanted && Guard.mayCall(ep.method, sm.url, sm.postData); // 삭제, 결제, 제외 범위는 다시 보내지 않는다 (3.7.2)
         String owner = shape(sm.resBody);
         Map<String, Cell> cells = new ConcurrentHashMap<>();
@@ -166,6 +166,8 @@ final class Replay {
         }
         return row;
     }
+    /** replay.methods 에 있어 다시 부를 메서드인지 */
+    private boolean listed(String method) { return cfg.replay.methods.stream().anyMatch(m -> m.equalsIgnoreCase(method)); }
     /** 한 계정으로 다시 부르고 요청과 응답을 남긴다 */
     private Cell again(Endpoint ep, Cfg.Role role, Sample sm, String url, String owner) {
         Map<String, String> h = headers(url, sm.rawReqHeaders, role.name, null, null); Res r = call(ep.method, url, h, sm.postData);
@@ -177,7 +179,7 @@ final class Replay {
     /** 번호가 든 조회 주소는 같은 직급의 다른 계정이 본 것도 부른다. 두 계정 사이에 한 번이고, 직접 봤거나 이미 부른 주소는 다시 부르지 않는다 */
     private List<Row> peers(Endpoint ep, Row main) {
         Map<String, Row> out = new LinkedHashMap<>();
-        if (!READ.contains(ep.method) || !has(OBJECT, ep.template)) return List.of();
+        if (!READ.contains(ep.method) || !listed(ep.method) || !has(OBJECT, ep.template)) return List.of();
         for (var own : roles) {
             List<Sample> good = ep.samples.stream().filter(s -> own.name.equals(s.role) && s.status > 0 && s.status < 400).toList();
             if (good.isEmpty() || own.level == 0) continue;
@@ -195,7 +197,7 @@ final class Replay {
         return new ArrayList<>(out.values());
     }
     private static String path(String url) { return url.replaceFirst("[?#].*\\z", ""); }
-    private static boolean saw(Endpoint ep, String role, String url) { ByRole r = ep.byRole.get(role); return r != null && r.urls.stream().anyMatch(u -> path(u).equals(path(url))); }
+    private static boolean saw(Endpoint ep, String role, String url) { ByRole r = ep.byRole.get(role); return r != null && r.allUrls.stream().anyMatch(u -> path(u).equals(path(url))); }
     private static Cell cell(Endpoint ep, Cfg.Role r, String result) { Cell c = new Cell(); c.observed = ep.byRole.containsKey(r.name); c.result = result; return c; }
 
     /** 역할을 바꿔 다시 부른 요청과 응답을 남긴다. 토큰과 쿠키는 자르지 않는다 (명세 C.6) */
