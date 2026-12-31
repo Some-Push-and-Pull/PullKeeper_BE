@@ -253,6 +253,9 @@ public final class Main {
         List<Exchange> kept = new ArrayList<>(exchanges); kept.addAll(extra); List<Row> replayed = rp.results;
         // 주인을 찾지 못해도 나머지 결과는 그대로 쓴다. 파일이 없으면 저장하는 쪽이 건너뛴다
         if (!ok(() -> { var owners = Owners.find(kept, replayed); writeJson(f("resource-owners.json"), owners); log("[owners] 데이터의 주인 확정 " + owners.stream().filter(o -> o.certainty.equals(Owners.CONFIRMED)).count() + "건, 추정 " + owners.stream().filter(o -> o.certainty.equals(Owners.ESTIMATED)).count() + "건"); })) log("[owners] 데이터의 주인을 찾지 못함");
+        // 추정하지 못해도 실행은 성공으로 끝낸다 (3.9.4). 크롤을 하지 않은 실행은 한도를 몰라 만들지 않는다
+        if (only == null) { List<Endpoint> listed = inv; List<ProbeRow> probes = rp.probes;
+            if (!ok(() -> writeJson(f("missing-estimate.json"), Missing.find(crawls, used(exchanges), listed, cands, probes, readJson(f("forms.json"), new TypeReference<List<FormLog>>() {}, List.of()))))) log("[missing] 놓친 것을 추정하지 못함"); }
         Progress.stage("report");
         List<Issue> issues = Replay.findIssues(roles, inv, rp);
         Path report = Report.write(cfg, fp, df.discovered, df.katana, crawls, inv, rp, issues, roles, prefix);
