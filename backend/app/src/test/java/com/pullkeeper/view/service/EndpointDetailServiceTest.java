@@ -59,8 +59,8 @@ class EndpointDetailServiceTest {
 	private final EndpointRoleAccessRepository accesses = mock(EndpointRoleAccessRepository.class);
 	private final ExchangeRepository exchanges = mock(ExchangeRepository.class);
 	private final ExchangeBodies bodies = mock(ExchangeBodies.class);
-	private final EndpointDetailService service = new EndpointDetailService(runAccess, endpoints, roles, params, accesses,
-			exchanges, bodies);
+	private final EndpointDetailService service = new EndpointDetailService(
+			new EndpointExchanges(runAccess, endpoints, roles, exchanges, bodies), params, accesses);
 
 	@BeforeEach
 	void setUp() {

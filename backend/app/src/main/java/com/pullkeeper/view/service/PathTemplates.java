@@ -44,6 +44,11 @@ final class PathTemplates {
 		return token ? "{token}" : segment;
 	}
 
+	/** 번호처럼 생긴 조각인지. 예: 3, UUID, 날짜, 긴 토큰 */
+	static boolean isId(String segment) {
+		return !toVariable(segment).equals(segment);
+	}
+
 	static List<String> segments(String path) {
 		return Arrays.stream(path.split("/")).filter(s -> !s.isEmpty()).toList();
 	}

@@ -48,7 +48,7 @@ public class PostmanExportService {
 		Map<String, Object> content = collection.build(project.getName(),
 				repository.findEndpoints(runId).stream().sorted(EndpointListService.ORDER).toList(),
 				screens.findByCrawlRunId(runId).stream().sorted(ScreenListService.ORDER).toList(), screenIds,
-				exchanges.stream().sorted(EndpointDetailService.ORDER).collect(groupingBy(Exchange::getEndpointId)));
+				exchanges.stream().sorted(EndpointExchanges.ORDER).collect(groupingBy(Exchange::getEndpointId)));
 		return new ExportFile(ExportFile.name(project.getName(), "Postman", run.getStartedAt(), "json"),
 				json.writeValueAsBytes(content));
 	}

@@ -14,6 +14,9 @@ import com.pullkeeper.common.exception.GlobalExceptionHandler;
 import com.pullkeeper.crawl.CrawlErrorCode;
 import com.pullkeeper.project.ProjectErrorCode;
 import com.pullkeeper.view.ViewErrorCode;
+import com.pullkeeper.view.dto.EndpointComparisonResponse;
+import com.pullkeeper.view.dto.EndpointComparisonResponse.Comparison;
+import com.pullkeeper.view.dto.EndpointComparisonResponse.EmptyReason;
 import com.pullkeeper.view.dto.EndpointDetailResponse;
 import com.pullkeeper.view.dto.EndpointDetailResponse.Call;
 import com.pullkeeper.view.dto.EndpointDetailResponse.Param;
@@ -27,6 +30,7 @@ import com.pullkeeper.view.entity.CollectSource;
 import com.pullkeeper.view.entity.ExchangeKind;
 import com.pullkeeper.view.entity.ParamLocation;
 import com.pullkeeper.view.entity.Suspicion;
+import com.pullkeeper.view.service.EndpointComparisonService;
 import com.pullkeeper.view.service.EndpointDetailService;
 import com.pullkeeper.view.service.EndpointListService;
 import java.nio.charset.StandardCharsets;
@@ -48,7 +52,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import tools.jackson.databind.json.JsonMapper;
 
-/** 스프링 서버와 DB 없이 VIEW-007과 VIEW-008의 상태 코드와 응답 모양만 확인 */
+/** 스프링 서버와 DB 없이 VIEW-007, VIEW-008, VIEW-009의 상태 코드와 응답 모양만 확인 */
 class EndpointControllerTest {
 
 	private static final Long ME = 7L;
@@ -56,8 +60,10 @@ class EndpointControllerTest {
 
 	private final EndpointListService service = mock(EndpointListService.class);
 	private final EndpointDetailService detailService = mock(EndpointDetailService.class);
+	private final EndpointComparisonService comparisonService = mock(EndpointComparisonService.class);
 	private final UserRepository users = mock(UserRepository.class);
-	private final MockMvc mvc = MockMvcBuilders.standaloneSetup(new EndpointController(service, detailService))
+	private final MockMvc mvc = MockMvcBuilders
+			.standaloneSetup(new EndpointController(service, detailService, comparisonService))
 			.setCustomArgumentResolvers(new CurrentUserResolver(users))
 			.setControllerAdvice(new GlobalExceptionHandler()).build();
 
@@ -151,6 +157,41 @@ class EndpointControllerTest {
 			when(detailService.get(501L, 7L, ME)).thenThrow(new BusinessException(code)).thenReturn(null);
 			assertError(call("/endpoints/501?roleId=7"), 404, code.name());
 			Mockito.reset(detailService);
+		}
+	}
+
+	@Test
+	@DisplayName("비교는 명세의 칸만 나오고, exchange는 API 상세의 것과 같은 모양이다. 비교할 것이 없으면 빈 배열과 이유다")
+	void comparisonShape() throws Exception {
+		Call call = new Call(9014L, ExchangeKind.CROSS_REPLAY, "사원 A", "http://target.test:8080/api/documents/8", null,
+				Map.of(), BodyType.NONE, null, 403, 11, Map.of(), "application/json", 2, "{}", false, null,
+				LocalDateTime.of(2026, 12, 28, 10, 18, 40));
+		when(comparisonService.get(501L, 7L, ME)).thenReturn(new EndpointComparisonResponse("사원 A",
+				List.of(new Comparison(22L, "사원 B", false, true, call)), null))
+				.thenReturn(EndpointComparisonResponse.empty(EmptyReason.NO_RECORD));
+
+		MockHttpServletResponse response = call("/endpoints/501/comparisons?roleId=7");
+		assertThat(response.getStatus()).isEqualTo(200);
+		assertThat(JSON.readTree(response.getContentAsString(StandardCharsets.UTF_8))).isEqualTo(JSON.readTree("""
+				{"data":{"callerAlias":"사원 A","comparisons":[{"ownerAccountId":22,"ownerAlias":"사원 B","isMine":false,
+				 "isEstimated":true,"exchange":{"exchangeId":9014,"kind":"CROSS_REPLAY","accountAlias":"사원 A",
+				  "url":"http://target.test:8080/api/documents/8","pageUrl":null,"reqHeaders":{},"reqBodyType":"NONE",
+				  "reqBody":null,"statusCode":403,"timeMs":11,"resHeaders":{},"resContentType":"application/json",
+				  "resSizeBytes":2,"resBody":"{}","resTruncated":false,"blockReason":null,
+				  "recordedAt":"2026-12-28T10:18:40"}}],"emptyReason":null}}
+				"""));
+		assertThat(JSON.readTree(call("/endpoints/501/comparisons?roleId=7").getContentAsString(StandardCharsets.UTF_8)))
+				.isEqualTo(JSON.readTree("{\"data\":{\"callerAlias\":null,\"comparisons\":[],\"emptyReason\":\"NO_RECORD\"}}"));
+	}
+
+	@Test
+	@DisplayName("비교에서 역할을 안 보내면 400, 남의 API와 다른 프로젝트의 역할은 404다")
+	void comparisonErrors() throws Exception {
+		assertError(call("/endpoints/501/comparisons"), 400, "VALIDATION_ERROR");
+		for (ErrorCode code : List.of(ViewErrorCode.ENDPOINT_NOT_FOUND, ProjectErrorCode.ROLE_NOT_FOUND)) {
+			when(comparisonService.get(501L, 7L, ME)).thenThrow(new BusinessException(code));
+			assertError(call("/endpoints/501/comparisons?roleId=7"), 404, code.name());
+			Mockito.reset(comparisonService);
 		}
 	}
 }
