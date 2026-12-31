@@ -23,7 +23,7 @@
 | 입력 확인 | 요청 `dto`에 `@NotBlank` 등을 붙이고 컨트롤러에서 `@Valid`로 받는다 | `project/dto/ProjectCreateRequest` 참고 |
 | 로그인한 회원 | 컨트롤러에서 `@CurrentUser User me`로 받는다 | `auth/security/CurrentUser` |
 | 내 프로젝트인지 확인 | `projectAccess.requireOwned(projectId, me.getId())`. 남의 것이면 404 | `project/service/ProjectAccess` |
-| 역할과 테스트 계정 읽기 | `targetRoleReader.activeRoles(projectId)` | `project/service/TargetRoleReader` |
+| 역할과 테스트 계정 읽기 | `targetRoleReader.activeRoles(projectId)`. 실행 중에는 `findRoles(실행 기록의 역할과 계정 번호)`. 대기 중에 역할이 바뀔 수 있어 `activeRoles`를 쓰지 않는다 | `project/service/TargetRoleReader` |
 | 실행 상태 바꾸기 | `CrawlRunRecorder`만 쓴다. 지금 상태를 확인하고 바꿔서 취소한 실행이 덮이지 않는다 | `crawl/service/CrawlRunRecorder` |
 | 계정 비밀번호 암호화 | `AccountPasswordCipher`. 푼 값을 응답이나 로그에 넣지 않는다 | `common/crypto` |
 | 공개 주소, 필터 | 로그인 없이 열 주소만 `PUBLIC_AUTH_PATHS`에 더한다 | `auth/security/SecurityConfig` |
@@ -213,7 +213,7 @@ java -cp crawler/target/crawler.jar com.microsoft.playwright.CLI install chromiu
 - **판정하려고 연 화면의 요청:** `03-exchanges.json`에는 `load`로 남지만 `inventory.json`에는 세지 않는다. 세면 낮은 역할이 원래 쓰던 API로 보여 권한 의심 표시가 사라진다.
 - **404 화면의 모양:** 역할마다 없는 주소를 한 번 열어 `status-404.json`에 적는다. 구조 해시는 기록만 하고 비교에는 도착한 주소와 글을 쓴다.
 - **시간과 크기:** 응답을 받은 요청에는 `timeMs`(밀리초), `resSizeBytes`(자르기 전 바이트), `resTruncated`가 있다. `03-exchanges.json`, `04-probe-exchanges.json`, `inventory.json`의 `samples`, 다시 부른 `04-replay.json`의 역할별 칸에 적는다. 막은 요청은 응답이 없어 적지 않는다.
-- **다시 부른 요청과 응답:** `04-replay.json`의 `results[].roles`에 `url`, `reqHeaders`, `postData`, `resHeaders`, `resBody`를 적는다. 토큰과 쿠키는 자르지 않는다. 앞 18자로 자르는 것은 `inventory.json`의 헤더뿐이다. `bodySample`은 뺐다.
+- **다시 부른 요청과 응답:** `04-replay.json`의 `results[].roles`에 `url`, `reqHeaders`, `postData`, `resHeaders`, `resBody`를 적는다. 토큰과 쿠키는 자르지 않는다. 앞 18자로 자르는 것은 `inventory.json`의 헤더뿐이다. `bodySample`은 뺐다. 같은 직급의 다른 계정이 본 주소를 부른 줄은 `peer: true`이고, 이때 `key`가 같은 줄이 여러 개일 수 있다.
 - **부른 화면과 동작:** 요청마다 `page`에 부른 화면, `action`에 `load`(진입), `click:`, `submit:`, `login`을 적는다. 요청이 나갈 때 떠 있던 화면을 따르므로, 버튼을 눌러 다른 화면으로 넘어간 뒤 그 화면이 부른 요청은 넘어간 화면의 `load`다. 모달이 부른 요청은 모달을 연 화면에 적는다.
 - **요청 간격:** 429나 503이 오면 `Retry-After`만큼(60초까지), 없으면 1초부터 두 배씩(30초까지) 기다린다. 조회만 3번까지 다시 보내고, 화면이 부른 조회가 막혔으면 화면을 다시 연다. 저장 요청은 다시 보내지 않는다. 호스트별 기록은 `throttle.json`에 있다. 속도 제한이 없는 웹은 설정의 `replay.simulate429`에 5를 적으면 조회 5번에 한 번, 모두 30번까지 429를 흉내 낸다.
 - **로그인 요청:** `action`이 `login`이고 `page`는 로그인 화면이다.
@@ -226,7 +226,7 @@ java -cp crawler/target/crawler.jar com.microsoft.playwright.CLI install chromiu
 - **기술 스택:** `01-fingerprint.json`의 `techStack`에 이름과 근거, `versionLeaks`에 버전이 보이는 헤더, `errorPage`에 오류 페이지 응답을 적는다. 오류 페이지는 `/api/pullkeeper-not-found`를 1번 불러서 본다. 규칙은 `TechStack.java`에 있다. DB의 `tech_stack_json`에는 아직 저장하지 않는다.
 - **공개 API 문서:** `01-fingerprint.json`의 `apiDocs`에 문서 주소마다 응답 코드와 결과를 적는다. `FOUND`(문서 확보), `RESTRICTED`(접근 제한), `UNKNOWN`(확인 불가), `GRAPHQL`, `NONE`(없음) 중 하나다. 401과 403은 없는 주소의 응답 코드와 다를 때만 `RESTRICTED`다. `/api` 아래는 `/api/pullkeeper-not-found`, 나머지는 `/pullkeeper-not-found`와 견준다. GET으로 20번까지만 부르고, 뒤의 주소도 필요하면 한 번 불러 20번 안에 센다. 문서에 적힌 API 주소는 `02-discovered.json`의 후보(`kind`는 `api-doc`)로 넘기고, 있는지는 다시 부르기 단계에서 확인한다. `/actuator` 아래는 문서나 자바스크립트에 적혀 있어도 `mappings` 말고는 부르지 않는다. 다시 부르기 단계에서 단어를 붙여 만든 주소도 같다. 있는지 견줄 때는 `/actuator/zz`로 시작하는 없는 이름을 부를 수 있다. 로그인 없이 열린 주소는 `wellKnown`에도 적는다. 규칙은 `ApiDocs.java`에 있다.
 - **비밀번호:** 파일에 쓰기 직전에 `[가림:비밀번호:길이]`로 바꾼다 (`Mask.java`). 토큰과 쿠키는 그대로 둔다.
-- **일회용 계정:** 체크한 계정이 있으면 그 계정 하나로, 없으면 새로 가입해서 비밀번호 변경, 로그아웃, 탈퇴를 실행한다. 전체 실행 모드에서만 한다. 체크한 계정은 실행한 뒤 쓸 수 없으므로 다시 등록해야 한다.
+- **일회용 계정:** 체크한 계정이 있으면 그 계정마다 차례로, 없으면 모든 역할의 화면을 둘러본 뒤 새로 가입해서 비밀번호 변경, 로그아웃, 탈퇴를 실행한다. 전체 실행 모드에서만 한다. 체크한 계정은 실행한 뒤 쓸 수 없으므로 다시 등록해야 한다.
 
 **아직 막지 못하는 것**
 

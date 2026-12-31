@@ -59,7 +59,7 @@ public final class Model {
         public String role, page, action, url, method, postData, resBody, blockReason; public int status; public Long ts; public Integer timeMs, resSizeBytes; public Boolean resTruncated;
         public Map<String, String> reqHeaders, resHeaders; @JsonIgnore public Map<String, String> rawReqHeaders = Map.of();
     }
-    public static class ByRole { public int count; public Map<String, Integer> statuses = new LinkedHashMap<>(); public Set<String> urls = new LinkedHashSet<>(); }
+    public static class ByRole { public int count; public Map<String, Integer> statuses = new LinkedHashMap<>(); public Set<String> urls = new LinkedHashSet<>(); /** 자르기 전의 전체 주소. 비교에만 쓴다 */ @JsonIgnore public Set<String> allUrls = Set.of(); }
     public static class Endpoint {
         public String key, method, template, origin, bodyKind, /** FULL(요청과 응답), REQUEST_ONLY(막아서 요청만). VIEW-007 */ recordState; public boolean heldOnly, /** 화면이 부른 적 없고 주소를 짐작해 확인한 API. 화면 연결이 없다 */ probed;
         public Collection<String> query = new LinkedHashSet<>(), body = new LinkedHashSet<>(), headers = new LinkedHashSet<>(), responseKeys = new LinkedHashSet<>(), concreteUrls = new LinkedHashSet<>();

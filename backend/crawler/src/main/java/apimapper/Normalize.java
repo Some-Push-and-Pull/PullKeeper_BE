@@ -39,7 +39,7 @@ final class Normalize {
             e.heldOnly = e.byRole.values().stream().allMatch(r -> r.statuses.keySet().stream().allMatch("0"::equals)); e.recordState = e.heldOnly ? "REQUEST_ONLY" : "FULL";
             e.responseKeys = e.responseKeys.stream().limit(80).toList(); e.concreteUrls = e.concreteUrls.stream().limit(20).toList();
             e.pages.replaceAll((k, v) -> v.stream().limit(8).toList());
-            e.byRole.values().forEach(r -> r.urls = new LinkedHashSet<>(r.urls.stream().limit(20).toList()));
+            e.byRole.values().forEach(r -> { r.allUrls = r.urls; r.urls = new LinkedHashSet<>(r.urls.stream().limit(20).toList()); });
         }
         list.sort((a, b) -> { int c = lc(a.template, b.template); return c != 0 ? c : lc(a.method, b.method); });
         return list;
