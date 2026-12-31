@@ -30,4 +30,10 @@ public class CrawlRunAccess {
 		}
 		return run;
 	}
+
+	/** 같은 프로젝트에서 바로 앞에 성공한 실행. 실패하거나 취소한 실행은 건너뜀. 회원 확인을 마친 실행만 넘길 것 */
+	public Optional<CrawlRun> findPreviousDone(CrawlRun run) {
+		return runs.findFirstByProjectIdAndStatusAndIdLessThanOrderByIdDesc(run.getProjectId(), CrawlRunStatus.DONE,
+				run.getId());
+	}
 }
