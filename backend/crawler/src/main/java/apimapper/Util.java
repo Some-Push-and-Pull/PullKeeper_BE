@@ -93,7 +93,7 @@ public final class Util {
         if (ct.contains("x-www-form-urlencoded")) return new Body("form", U.params(post).stream().map(a -> a[0]).toList());
         if (ct.contains("multipart")) {
             Set<String> k = new LinkedHashSet<>();
-            Matcher m = Pattern.compile("name=\"([^\"]+)\"").matcher(post);
+            Matcher m = Pattern.compile("(?<!file)name=\"([^\"]+)\"").matcher(post); // filename 은 파라미터가 아니다
             while (m.find()) k.add(m.group(1));
             return new Body("multipart", k);
         }
