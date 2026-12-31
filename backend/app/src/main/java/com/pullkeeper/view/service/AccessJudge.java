@@ -2,6 +2,7 @@ package com.pullkeeper.view.service;
 
 import com.pullkeeper.view.entity.AccessResult;
 import com.pullkeeper.view.entity.UnknownReason;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 
@@ -37,16 +38,20 @@ final class AccessJudge {
 		};
 	}
 
-	/** 로그인 실패, 크롤 때의 성공, 다시 부른 결과 순서로 판정. 결과가 없으면 NOT_SENT */
-	static Access judge(boolean loginFailed, boolean succeededInCrawl, List<Access> replayed) {
+	/** 로그인 실패, 크롤 때의 성공, 나머지 결과 순서로 판정. 200번대로 온 거부는 성공이 하나도 없을 때만 금지 (3.7.3) */
+	static Access judge(boolean loginFailed, boolean succeededInCrawl, boolean deniedInCrawl, List<Access> replayed) {
 		if (loginFailed) {
 			return unknown(UnknownReason.LOGIN_FAILED);
 		}
 		if (succeededInCrawl) {
 			return new Access(AccessResult.ALLOWED, null);
 		}
+		List<Access> results = new ArrayList<>(replayed);
+		if (deniedInCrawl) {
+			results.add(new Access(AccessResult.FORBIDDEN, null));
+		}
 		return PRIORITY.stream()
-				.flatMap(result -> replayed.stream().filter(access -> access.result() == result))
+				.flatMap(result -> results.stream().filter(access -> access.result() == result))
 				.findFirst().orElse(unknown(UnknownReason.NOT_SENT));
 	}
 

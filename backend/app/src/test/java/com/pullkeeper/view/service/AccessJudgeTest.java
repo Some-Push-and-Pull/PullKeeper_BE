@@ -44,19 +44,28 @@ class AccessJudgeTest {
 	@Test
 	@DisplayName("로그인 실패, 크롤 때의 성공, 다시 부른 결과 순서로 판정한다")
 	void judgesInOrder() {
-		assertThat(AccessJudge.judge(true, true, List.of(ALLOWED))).isEqualTo(unknown(UnknownReason.LOGIN_FAILED));
-		assertThat(AccessJudge.judge(false, true, List.of(FORBIDDEN))).isEqualTo(ALLOWED);
-		assertThat(AccessJudge.judge(false, false, List.of(FORBIDDEN))).isEqualTo(FORBIDDEN);
-		assertThat(AccessJudge.judge(false, false, List.of())).isEqualTo(unknown(UnknownReason.NOT_SENT));
+		assertThat(AccessJudge.judge(true, true, false, List.of(ALLOWED))).isEqualTo(unknown(UnknownReason.LOGIN_FAILED));
+		assertThat(AccessJudge.judge(false, true, false, List.of(FORBIDDEN))).isEqualTo(ALLOWED);
+		assertThat(AccessJudge.judge(false, false, false, List.of(FORBIDDEN))).isEqualTo(FORBIDDEN);
+		assertThat(AccessJudge.judge(false, false, false, List.of())).isEqualTo(unknown(UnknownReason.NOT_SENT));
+	}
+
+	@Test
+	@DisplayName("크롤 때 200번대로 거부됐으면 다시 부른 결과에도 허용이 없을 때만 금지다")
+	void forbidsWhenOnlyDenied() {
+		assertThat(AccessJudge.judge(false, false, true, List.of())).isEqualTo(FORBIDDEN);
+		assertThat(AccessJudge.judge(false, false, true, List.of(unknown(UnknownReason.NOT_FOUND)))).isEqualTo(FORBIDDEN);
+		assertThat(AccessJudge.judge(false, false, true, List.of(ALLOWED))).isEqualTo(ALLOWED);
+		assertThat(AccessJudge.judge(false, true, true, List.of(FORBIDDEN))).isEqualTo(ALLOWED);
 	}
 
 	@Test
 	@DisplayName("같은 역할의 계정마다 결과가 다르면 허용, 금지, 미인증, 미확인 순서로 고른다")
 	void picksByPriority() {
 		Access notFound = unknown(UnknownReason.NOT_FOUND);
-		assertThat(AccessJudge.judge(false, false, List.of(notFound, UNAUTHORIZED, FORBIDDEN, ALLOWED))).isEqualTo(ALLOWED);
-		assertThat(AccessJudge.judge(false, false, List.of(notFound, UNAUTHORIZED, FORBIDDEN))).isEqualTo(FORBIDDEN);
-		assertThat(AccessJudge.judge(false, false, List.of(notFound, UNAUTHORIZED))).isEqualTo(UNAUTHORIZED);
+		assertThat(AccessJudge.judge(false, false, false, List.of(notFound, UNAUTHORIZED, FORBIDDEN, ALLOWED))).isEqualTo(ALLOWED);
+		assertThat(AccessJudge.judge(false, false, false, List.of(notFound, UNAUTHORIZED, FORBIDDEN))).isEqualTo(FORBIDDEN);
+		assertThat(AccessJudge.judge(false, false, false, List.of(notFound, UNAUTHORIZED))).isEqualTo(UNAUTHORIZED);
 	}
 
 	@Test

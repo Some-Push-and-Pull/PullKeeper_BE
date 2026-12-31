@@ -1,6 +1,7 @@
 package com.pullkeeper.view.service;
 
 import com.pullkeeper.crawl.entity.CrawlRun;
+import com.pullkeeper.view.entity.AccessResult;
 import com.pullkeeper.view.entity.CollectSource;
 import com.pullkeeper.view.entity.Endpoint;
 import com.pullkeeper.view.entity.EndpointParam;
@@ -19,12 +20,15 @@ import com.pullkeeper.view.repository.EndpointSourceRepository;
 import com.pullkeeper.view.repository.ScreenRepository;
 import com.pullkeeper.view.repository.ScreenRoleViewRepository;
 import java.nio.file.Path;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -58,13 +62,19 @@ public class CrawlResultSaver {
 	private record Replayed(Long accountId, Integer status, AccessJudge.Access access) {
 	}
 
-	/** 저장 전에 모으는 API 하나. replayed는 역할별 재호출 결과 */
+	/** 화면이 부른 요청 하나를 저장한 요청과 맞춰 보는 기준 */
+	private record CrawledCall(Long accountId, String url, LocalDateTime recordedAt) {
+	}
+
+	/** 저장 전에 모으는 API 하나. replayed는 역할별 재호출 결과, denied는 200번대로 온 권한 거부 */
 	private record Found(String method, String host, String template, Set<CollectSource> sources, EndpointParams params,
-			Set<RunRoles.Role> callers, Set<RunRoles.Role> succeeded, Map<RunRoles.Role, List<Replayed>> replayed) {
+			Set<RunRoles.Role> callers, Set<RunRoles.Role> succeeded, Map<RunRoles.Role, List<Replayed>> replayed,
+			Map<RunRoles.Role, Set<CrawledCall>> denied) {
 
 		Found(String method, String origin, String template) {
 			this(method, origin.replaceFirst("^[a-zA-Z]+://([^/?#]*).*$", "$1"), template,
-					EnumSet.noneOf(CollectSource.class), new EndpointParams(), new HashSet<>(), new HashSet<>(), new HashMap<>());
+					EnumSet.noneOf(CollectSource.class), new EndpointParams(), new HashSet<>(), new HashSet<>(), new HashMap<>(),
+					new HashMap<>());
 		}
 
 		String key() {
@@ -165,6 +175,7 @@ public class CrawlResultSaver {
 				}
 			});
 		}
+		removeDenied(found, result, roles, failedNames);
 		for (EngineResult.Probe probe : result.replay().probes()) {
 			if (!Boolean.TRUE.equals(probe.exists())) {
 				continue;
@@ -190,6 +201,29 @@ public class CrawlResultSaver {
 		log.info("탐침 엔진이 있다고 적은 것={} JSON 응답으로 확인한 API={}",
 				result.replay().probes().stream().filter(probe -> Boolean.TRUE.equals(probe.exists())).count(), confirmed.size());
 		return List.copyOf(found.values());
+	}
+
+	/** 200번대가 모두 권한 거부인 역할은 크롤 때의 성공에서 제외. 성공한 요청이 하나라도 있으면 유지 (3.7.3) */
+	private void removeDenied(Map<String, Found> found, EngineResult result, RunRoles roles, Set<String> failedNames) {
+		Map<Found, Set<RunRoles.Role>> answered = new IdentityHashMap<>();
+		for (EngineResult.Call call : result.calls()) {
+			if (!DeniedBody.isSuccessStatus(call.status()) || failedNames.contains(call.role())) {
+				continue;
+			}
+			Found f = found.get(call.method().toUpperCase(Locale.ROOT) + " " + PathTemplates.fromUrl(call.url()));
+			RunRoles.Role role = roles.find(call.role()).orElse(null);
+			if (f == null || role == null) {
+				continue;
+			}
+			if (DeniedBody.isDenied(call, json)) {
+				f.denied().computeIfAbsent(role, k -> new HashSet<>())
+						.add(new CrawledCall(roles.accountId(call.role()), call.url(), ExchangeSaver.recordedAt(call)));
+			} else {
+				answered.computeIfAbsent(f, k -> new HashSet<>()).add(role);
+			}
+		}
+		found.values().forEach(f -> f.denied().keySet().stream()
+				.filter(role -> !answered.getOrDefault(f, Set.of()).contains(role)).forEach(f.succeeded()::remove));
 	}
 
 	/** 로그인에 실패한 계정은 비로그인으로 보낸 셈이라 결과에서 제외 */
@@ -244,14 +278,15 @@ public class CrawlResultSaver {
 			for (RunRoles.Role role : roles.all()) {
 				List<Replayed> replayed = f.replayed().getOrDefault(role, List.of());
 				boolean succeeded = f.succeeded().contains(role);
-				AccessJudge.Access access = AccessJudge.judge(failedRoles.contains(role), succeeded,
+				Set<CrawledCall> denied = f.denied().getOrDefault(role, Set.of());
+				AccessJudge.Access access = AccessJudge.judge(failedRoles.contains(role), succeeded, !denied.isEmpty(),
 						replayed.stream().map(Replayed::access).toList());
 				accesses.add(EndpointRoleAccess.builder()
 						.endpointId(id)
 						.targetRoleId(role.id())
 						.result(access.result())
 						.unknownReason(access.reason())
-						.exchangeId(evidence(access, succeeded, replayed,
+						.exchangeId(evidence(access, succeeded, denied, replayed,
 								saved.getOrDefault(new EndpointRoleAccess.Key(id, role.id()), List.of())))
 						.suspicion(AccessJudge.isSuspect(role, access, f.callers()) ? Suspicion.SUSPECT : Suspicion.NONE)
 						.build());
@@ -260,10 +295,14 @@ public class CrawlResultSaver {
 		endpointRoleAccesses.saveAll(accesses);
 	}
 
-	/** 판정의 근거가 된 요청 (3.7.3). 화면에서 성공한 요청, 판정과 결과가 같은 계정의 요청 순서. 저장한 것이 없으면 null */
-	private static Long evidence(AccessJudge.Access access, boolean succeeded, List<Replayed> replayed, List<Exchange> saved) {
-		Stream<Exchange> crawled = saved.stream().filter(e -> succeeded && e.getKind() == ExchangeKind.CRAWLED
-				&& e.getStatusCode() != null && e.getStatusCode() / 100 == 2);
+	/** 판정의 근거가 된 요청 (3.7.3). 화면이 부른 요청, 판정과 결과가 같은 계정의 요청 순서. 저장한 것이 없으면 null */
+	private static Long evidence(AccessJudge.Access access, boolean succeeded, Set<CrawledCall> denied, List<Replayed> replayed,
+			List<Exchange> saved) {
+		// 허용이면 성공한 요청, 차단이면 200번대로 거부한 요청
+		boolean wantDenied = access.result() == AccessResult.FORBIDDEN;
+		Stream<Exchange> crawled = saved.stream().filter(e -> (succeeded || wantDenied) && e.getKind() == ExchangeKind.CRAWLED
+				&& DeniedBody.isSuccessStatus(e.getStatusCode())
+				&& denied.contains(new CrawledCall(e.getTargetAccountId(), e.getUrl(), e.getRecordedAt())) == wantDenied);
 		Stream<Exchange> called = replayed.stream().filter(r -> r.access().equals(access))
 				.flatMap(r -> saved.stream().filter(e -> e.getKind() != ExchangeKind.CRAWLED && e.getStatusCode() != null
 						&& e.getStatusCode().equals(r.status()) && Objects.equals(e.getTargetAccountId(), r.accountId())));
