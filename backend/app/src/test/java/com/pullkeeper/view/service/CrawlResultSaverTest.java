@@ -10,6 +10,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.pullkeeper.crawl.entity.CrawlRun;
+import com.pullkeeper.crawl.entity.SiteType;
 import com.pullkeeper.view.entity.CollectSource;
 import com.pullkeeper.view.entity.Endpoint;
 import com.pullkeeper.view.entity.EndpointParam;
@@ -57,6 +58,7 @@ class CrawlResultSaverTest {
 
 	private final List<Object> stored = new ArrayList<>();
 	private final ExchangeSaver exchangeSaver = mock(ExchangeSaver.class);
+	private CrawlRun run;
 	private String inventory;
 	private String crawls;
 	private String entries;
@@ -361,6 +363,20 @@ class CrawlResultSaverTest {
 		});
 	}
 
+	@Test
+	@DisplayName("사이트 유형과 기술 스택을 실행에 적고, 파일이 없으면 비워 둔 채 나머지를 저장한다")
+	void savesFingerprint() throws Exception {
+		save();
+		assertThat(run.getSiteType()).isNull();
+		assertThat(run.getTechStackJson()).isNull();
+		assertThat(all(Endpoint.class)).isNotEmpty();
+		Files.writeString(dir.resolve("01-fingerprint.json"), """
+				{"type":"SPA (client-rendered)","server":"nginx"}""");
+		save();
+		assertThat(run.getSiteType()).isEqualTo(SiteType.SPA);
+		assertThat(run.getTechStackJson()).isEqualTo(Map.of("server", "nginx"));
+	}
+
 	private void save() throws Exception {
 		Files.writeString(dir.resolve("inventory.json"), inventory);
 		Files.writeString(dir.resolve("03-crawls.json"), crawls);
@@ -369,13 +385,14 @@ class CrawlResultSaverTest {
 		Files.writeString(dir.resolve("03-exchanges.json"), "[]");
 		Files.writeString(dir.resolve("04-probe-exchanges.json"), probeCalls);
 		JsonMapper json = JsonMapper.builder().build();
+		run = CrawlRun.builder().id(1L).projectId(1L).configSnapshotJson(SNAPSHOT).resultDir(dir.toString()).build();
 		new CrawlResultSaver(new EngineResultReader(json), json, repository(ScreenRepository.class),
 				repository(ScreenRoleViewRepository.class), repository(EndpointRepository.class),
 				repository(EndpointSourceRepository.class), repository(EndpointParamRepository.class),
 				repository(EndpointRoleAccessRepository.class), exchangeSaver,
 				new ResourceOwnerSaver(new EngineResultReader(json), repository(ResourceOwnerRepository.class)),
 				new ScreenEdgeSaver(new EngineResultReader(json), repository(ScreenEdgeRepository.class)))
-				.save(CrawlRun.builder().id(1L).projectId(1L).configSnapshotJson(SNAPSHOT).resultDir(dir.toString()).build());
+				.save(run);
 	}
 
 	/** saveAll로 받은 값을 모으고, DB처럼 화면과 API에 번호를 붙여 돌려주는 가짜 저장소 */
