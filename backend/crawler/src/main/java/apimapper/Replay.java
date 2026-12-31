@@ -72,6 +72,9 @@ final class Replay {
     }
     private Res call(String method, String url, Map<String, String> h, String body) { return send(HTTP, method, url, h, body, 15000); }
 
+    /** 권한이 없거나 로그인하지 않아 거부했다는 뜻의 코드와 문구 */
+    private static final Pattern REFUSED = rx("forbidden|unauthori|not[_ ]authori|unauthenticated|denied|permission|privilege|log ?in required|(please|must|need to) (log|sign) ?in"
+            + "|권한이?\\s*(없|부족|필요)|접근.{0,8}(거부|제한|불가|없)|로그인(이|을)? ?(필요|후|하세요|해 ?주|하지 않)|인증(이|을|정보가)? ?(필요|없|되지 않|받지 않)");
     static String classify(Res r, String spa) {
         int s = r.status();
         if (s == 0) return "ERROR"; if (s == 401) return "DENY_401"; if (s == 403) return "DENY_403"; if (s == 404) return "NOT_FOUND"; if (s == 405) return "METHOD_NA";
@@ -82,7 +85,11 @@ final class Replay {
             JsonNode j = parse(r.body());
             if (j != null && j.isObject()) {
                 String code = Stream.of("error", "code", "status").map(j::get).filter(n -> n != null && !n.isNull() && !(n.isBoolean() && !n.asBoolean()) && !(n.isTextual() && n.asText().isEmpty()) && !(n.isNumber() && n.asDouble() == 0)).findFirst().map(JsonNode::toString).orElse("");
-                if (j.path("success").isBoolean() && !j.get("success").asBoolean() || has(Pattern.compile("FORBIDDEN|UNAUTHORI|DENIED|NO_PERMISSION"), code.toUpperCase(Locale.ROOT))) return "DENY_BODY";
+                if (has(Pattern.compile("FORBIDDEN|UNAUTHORI|NOT[_ ]AUTHORI|DENIED|NO[_ ]PERMISSION|권한이?\\s*(없|부족)|접근이?\\s*(거부|불가|제한)"), code.toUpperCase(Locale.ROOT))) return "DENY_BODY";
+                if (j.path("success").isBoolean() && !j.get("success").asBoolean()) { // 권한 때문이 아닌 실패(이미 저장된 값 등)는 거부로 적지 않는다
+                    String why = Stream.of("code", "error", "errorCode", "status", "message", "msg", "detail", "reason").map(k -> j.path(k).toString()).collect(Collectors.joining(" "));
+                    return has(REFUSED, why) || Stream.of("code", "errorCode", "status").anyMatch(k -> j.path(k).asText().matches("40[13]")) ? "DENY_BODY" : "CLIENT_" + s;
+                }
             }
         }
         return "ALLOW";

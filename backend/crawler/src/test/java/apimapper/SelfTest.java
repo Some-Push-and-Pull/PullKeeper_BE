@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class SelfTest {
     static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError(a + " != " + b); }
     /** 놓쳤을 수 있는 것 (3.9.4): 부르지 않은 주소만 후보로 남기고, 새 API 가 더 늘지 않은 때를 찾는다 */
+    static Model.Cell cell(String result) { var c = new Model.Cell(); c.result = result; return c; }
     static void missing() throws Exception {
         Model.Endpoint post = new Model.Endpoint(); post.key = "POST /api/send"; post.template = "/api/send"; Model.Endpoint probed = new Model.Endpoint(); probed.key = "GET /api/export"; probed.template = "/api/export"; probed.probed = true;
         List<Model.Candidate> cs = new ArrayList<>(); for (String t : List.of("/api/send", "/api/export", "/api/ghost", "/api/word")) { var c = new Model.Candidate(); c.template = t; c.source = "js-bundle"; c.dictionary = t.endsWith("word"); cs.add(c); }
@@ -20,6 +21,9 @@ public class SelfTest {
         java.util.function.Supplier<Missing.Estimate> find = () -> Missing.find(List.of(s), List.of(x), List.of(post, probed), cs, List.of(gone), List.of());
         var e = find.get();
         eq(e.candidates().stream().map(Missing.Unlisted::path).toList(), List.of("/api/export"));
+        gone.roles.put("anonymous", cell("DENY_401")); gone.roles.put("b", cell("DENY_REDIRECT")); eq(find.get().candidates().size(), 1); // 401 과 로그인 이동은 빼고 본다
+        gone.roles.remove("a"); eq(find.get().candidates().size(), 2); gone.roles.put("a", none); // 모두 막혔으면 있는지 몰라 남긴다
+        post.template = "/api/docs/{uuid}"; cs.get(1).template = "/api/docs/{id}"; eq(find.get().candidates().stream().map(Missing.Unlisted::path).toList(), List.of("/api/send")); // 변수 이름만 다르면 같은 주소
         eq(e.discovery().size(), 10); eq(e.discovery().get(0).total(), 0); eq(e.discovery().get(1).newApis(), 1); eq(e.discovery().get(9).total(), 1);
         eq(e.saturatedAt(), "1970-01-01T00:06:30Z"); s.endedAt = 200_000; eq(find.get().saturatedAt(), "1970-01-01T00:03:20Z"); // 5분이 지나기 전에 끝나면 끝난 때
         s.limit = "pages"; s.limitPage = "/b"; eq(find.get().saturatedAt(), null); eq(find.get().budget(), List.of(new Missing.Budget("a", "pages", "/b")));
@@ -542,7 +546,21 @@ public class SelfTest {
         }
         Replay.decide(p, hit, dictionary); return p;
     }
+    /** 200 이면서 success 가 false 인 응답: 권한이나 로그인 때문일 때만 거부로 적는다 (3.7.3) */
+    static void refusal() {
+        java.util.function.Function<String, String> v = body -> Replay.classify(new Util.Res(200, Map.of("content-type", List.of("application/json")), body), null);
+        for (String no : List.of("\"message\":\"권한이 없습니다.\"", "\"message\":\"접근할 수 없는 메뉴입니다\"", "\"message\":\"로그인이 필요합니다.\"", "\"message\":\"로그인 후 이용해 주세요\"", "\"code\":\"ACCESS_DENIED\"", "\"code\":403", "\"error\":{\"code\":\"FORBIDDEN\"}", "\"message\":\"You must log in\""))
+            eq(no + " " + v.apply("{\"success\":false," + no + "}"), no + " DENY_BODY");
+        for (String no : List.of("\"message\":\"이미 저장된 값입니다\"", "\"message\":\"이미 사용 중인 로그인 아이디입니다\"", "\"message\":\"인증번호가 틀렸습니다\"", "\"message\":\"File type not allowed\"", "\"code\":\"DUPLICATED\",\"message\":null"))
+            eq(no + " " + v.apply("{\"success\":false," + no + "}"), no + " CLIENT_200");
+        eq(v.apply("{\"success\":false}"), "CLIENT_200"); eq(v.apply("{\"code\":\"FORBIDDEN\"}"), "DENY_BODY"); eq(v.apply("{\"error\":\"접근 권한이 없습니다\"}"), "DENY_BODY"); eq(v.apply("{\"success\":true,\"message\":\"권한이 없습니다\"}"), "ALLOW");
+        // 올린 파일의 이름은 파라미터로 세지 않는다
+        String part = "--b\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\n제목\r\n--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.png\"\r\nContent-Type: image/png\r\n\r\n<binary>\r\n--b--";
+        eq(List.copyOf(Util.parseBodyParams(part, "multipart/form-data; boundary=b").keys()), List.of("title", "file"));
+        System.out.println("ok 권한 거부와 일반 실패, 올린 파일의 이름");
+    }
     static void replay() throws Exception {
+        refusal();
         java.util.function.Function<Model.ProbeRow, String> v = p -> p.exists + " " + p.inconclusive;
         eq(v.apply(probe(false, "a=200!", "b=401")), "true null"); eq(v.apply(probe(false, "a=400!", "b=500!")), "true null"); eq(v.apply(probe(false, "a=403!")), "true null");
         eq(v.apply(probe(false, "a=500!", "b=401")), "false true"); eq(v.apply(probe(false, "a=401", "b=401")), "false true"); eq(v.apply(probe(false, "a=500!", "b=404")), "false true");
