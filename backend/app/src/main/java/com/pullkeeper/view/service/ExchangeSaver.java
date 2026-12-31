@@ -189,8 +189,13 @@ class ExchangeSaver {
 				// 바이너리는 글자로 읽으면서 깨진 값이라 저장하지 않음
 				.resBodyFileKey(text ? writeBody(dir, number + "-res.txt", withoutMark(call.resBody())) : null)
 				.timeMs(call.timeMs())
-				.recordedAt(LocalDateTime.ofInstant(Instant.ofEpochMilli(call.ts()), ZoneId.systemDefault()))
+				.recordedAt(recordedAt(call))
 				.build();
+	}
+
+	/** 권한 판정에서 같은 요청을 찾을 때도 쓰는 시각 */
+	static LocalDateTime recordedAt(EngineResult.Call call) {
+		return LocalDateTime.ofInstant(Instant.ofEpochMilli(call.ts()), ZoneId.systemDefault());
 	}
 
 	private void saveScreenEndpoints(EngineResult result, RunRoles roles, Set<String> failedNames, Map<String, Long> screenIds,
