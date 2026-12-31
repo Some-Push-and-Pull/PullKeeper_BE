@@ -58,8 +58,8 @@
 | 로그인 `auth` | 회원 엔티티, `@CurrentUser`, 토큰 확인 필터, 회원가입, 로그인, 토큰 다시 받기, 로그아웃, 내 정보, 아이디와 비밀번호 찾기 API(AUTH-001~008), 임시 회원 | 임시 회원 제거, 아이디와 비밀번호 찾기 화면 | 정세진(서버), 황지영(화면) |
 | 프로젝트 `project` | PROJ-001~004, 006, 007, 목록과 만들기 화면. 새 기능의 본보기로 넣었다 | 나머지 PROJ, 설정과 대시보드 화면 | 정세진(서버), 황지영(화면) |
 | 구조 파악 `crawl` | CRAWL-001~003, 대기열, 엔진 실행과 중단 | 구조 파악 화면 | 구본영(서버), 황지영(화면) |
-| 결과 저장 | 화면, 화면 진입 판정, API, 역할별 권한 저장 (`view/service/CrawlResultSaver`), 요청과 응답, 화면이 부른 API, 탐침과 역할을 바꿔 다시 부른 요청과 응답 저장 (`ExchangeSaver`), 데이터의 주인 저장 (`ResourceOwnerSaver`) | 화면 이동(T63 뒤) | 이승혁 |
-| API 시각화 `view` | 엔티티 12개, 오류 코드, 상단 요약, 화면 목록과 상세, 캡처 조회, 화면 이름 저장, API 목록과 상세 API, 엑셀과 Postman 파일 내보내기, 이전 실행과 비교 (VIEW-001, 002, 004~008, 011~013) | 나머지 VIEW API, 화면 지도, API 목록 | 이승혁, 정세진(서버), 박한나(지도), 정현준(API 목록) |
+| 결과 저장 | 화면, 화면 진입 판정, API, 역할별 권한 저장 (`view/service/CrawlResultSaver`), 요청과 응답, 화면이 부른 API, 탐침과 역할을 바꿔 다시 부른 요청과 응답 저장 (`ExchangeSaver`), 데이터의 주인 저장 (`ResourceOwnerSaver`), 화면 이동 저장 (`ScreenEdgeSaver`) | | 이승혁 |
+| API 시각화 `view` | 엔티티 12개, 오류 코드, 상단 요약, 화면 목록과 상세, 화면 이동 선, 캡처 조회, 화면 이름 저장, API 목록과 상세 API, 엑셀과 Postman 파일 내보내기, 이전 실행과 비교 (VIEW-001~008, 011~013) | 나머지 VIEW API, 화면 지도, API 목록 | 이승혁, 정세진(서버), 박한나(지도), 정현준(API 목록) |
 | 수동 진단 `diagnosis` | 엔티티 2개, 빈 컨트롤러와 서비스 | DIAG-001~013 | 정세진(서버), 화면은 확인 필요 |
 | 자동 진단 `diagnosis` | 빈 컨트롤러와 서비스 | 기획과 테이블부터 | 미정 |
 | 증적 관리 `evidence` | 빈 컨트롤러와 서비스 | 기획과 테이블부터 | 미정 |
@@ -138,7 +138,7 @@ backend/app/src/main/java/com/pullkeeper/
   auth/        1장 로그인 (회원 엔티티, 회원가입, 로그인, 토큰 다시 받기, 로그아웃, 토큰 확인, 로그인한 회원 확인, 아이디와 비밀번호 찾기)
   project/     2장 프로젝트 (PROJ-001~004, 006, 007 완성. 새 기능의 본보기)
   crawl/       2.4장 구조 파악 실행 (CRAWL-001~003 완성. 화면은 없음. 결과 저장은 view에 있음)
-  view/        4장 화면과 API 보기 (엔티티와 오류 코드, 결과 저장, 상단 요약, 화면 조회와 이름 저장, API 목록과 상세, 엑셀과 Postman 파일, 이전 실행과 비교 VIEW-001, 002, 004~008, 011~013)
+  view/        4장 화면과 API 보기 (엔티티와 오류 코드, 결과 저장, 상단 요약, 화면 조회와 이름 저장, API 목록과 상세, 엑셀과 Postman 파일, 이전 실행과 비교 VIEW-001~008, 011~013)
   diagnosis/   5장 수동 진단, 자동 진단 (틀, 수동 진단 엔티티)
   evidence/    6장 증적 관리 (틀)
   report/      7장 보고서 생성 (틀)
@@ -194,7 +194,7 @@ java -cp crawler/target/crawler.jar com.microsoft.playwright.CLI install chromiu
 
 **남은 일**
 
-1. 결과 저장: `view/service/CrawlResultSaver`가 화면, API, 역할별 권한을, `ExchangeSaver`가 요청과 응답, 역할을 바꿔 다시 부른 응답, 화면이 부른 API와 응답 코드, 공통 요청 표시를 저장한다. 본문은 결과 폴더의 `bodies`에 파일로 두고 DB에는 경로만 적는다. 화면 목록과 진입 판정은 `screen-access.json`에서 읽는다. 화면 이동은 T63 뒤에 더한다. 완료 표시와 마지막 성공 실행 바꾸기는 `CrawlRunRecorder.finish`가 함께 한다.
+1. 결과 저장: `view/service/CrawlResultSaver`가 화면, API, 역할별 권한을, `ExchangeSaver`가 요청과 응답, 역할을 바꿔 다시 부른 응답, 화면이 부른 API와 응답 코드, 공통 요청 표시를 저장한다. 본문은 결과 폴더의 `bodies`에 파일로 두고 DB에는 경로만 적는다. 화면 목록과 진입 판정은 `screen-access.json`에서 읽는다. 화면 이동은 `ScreenEdgeSaver`가 `screen-edges.json`에서 읽어 저장하고, 파일이 없으면 건너뛴다. 완료 표시와 마지막 성공 실행 바꾸기는 `CrawlRunRecorder.finish`가 함께 한다.
 2. 구조 파악 화면: PullKeeper_FE의 `features/crawl/CrawlPage.tsx`.
 
 **보내도 되는 요청은 `crawler`의 `Guard.java` 한 곳에서 정한다.** 브라우저, 다시 부르기, 탐침이 모두 여기를 지난다. 막은 요청은 결과 파일에 `held: true`와 `blockReason`으로 남는다.
@@ -209,7 +209,7 @@ java -cp crawler/target/crawler.jar com.microsoft.playwright.CLI install chromiu
 - **캡처:** 창 크기 1280 × 800으로 끝까지 찍어 `screens/역할/경로 틀.png`로 저장하고, 윗부분을 줄인 344 × 215 사진을 옆에 `_thumb.jpg`로 둔다. 결과 파일에는 원본 경로만 적는다. 화면이 다 뜬 뒤, 누르거나 입력하기 전에 찍는다. 10초가 지나면 그때 찍는다. 화면을 내려야 불러오는 그림(`loading="lazy"`)은 찍기 직전에 불러오고 3초까지 더 기다린다. CSS로 천천히 나타나는 화면은 다 나타난 모습으로 찍는다. 스크립트로 늦게 불러오거나 나타나는 것은 빠지거나 흐리게 찍힐 수 있다. 처음 뜨는 alert와 안내 창은 닫고 찍는다. 높이는 16,000픽셀까지다. 없는 화면(404)은 찍지 않고 `03-crawls.json`의 `notFound`에 이름만 남긴다. 접근 거부(403) 화면은 찍는다.
 - **데이터의 주인:** 요청 기록에서 찾아 `resource-owners.json`에 적는다. 만든 요청(POST)의 응답에 나온 번호는 그 계정을 `CONFIRMED`로, 만드는 것을 못 본 번호는 GET으로 본 계정마다 `ESTIMATED`로 적는다. 역할을 바꿔 다시 부른 POST도 `CONFIRMED`에 쓴다. POST를 보내기 전에 GET으로 이미 본 번호는 고치거나 지운 것으로 보고 `CONFIRMED`에서 뺀다(`POST /documents/update`). 다시 부른 GET과 진입 판정을 하려고 연 화면은 `ESTIMATED`에 쓰지 않는다. 번호(`resourceKey`)에는 바로 위 대상도 적는다(`/orders/1024/items/1`이면 `order/1024/1`, 위가 없으면 `3`처럼 번호만). 규칙은 `Owners.java`에 있고, 번호를 읽는 방법은 `Guard.java`의 `Owned`와 같다.
 - **화면 진입 판정:** 모든 역할의 크롤이 끝나면, 역할마다 아직 열지 않은 화면을 열어 `screen-access.json`에 역할과 화면마다 한 줄씩 적는다. 규칙은 `ScreenAccess.java`에 있다. `?` 뒤만 다른 화면은 한 줄로 합치고, 열어 본 역할 모두에서 404인 화면은 뺀다. 제외 범위의 화면은 열지 않으므로 목록에도 없다. 404는 다른 역할에서 열린 바로 그 주소일 때만 접근 거부로 추정한다. 비로그인의 로그인 화면은 다른 계정이 로그인할 때 찾은 주소와 글로 알아본다. 거부 문구는 `profiles/general.json`의 `deniedWords`에 더한다. 권한을 다루는 정상 화면도 걸리지 않게 거부 문장으로 적는다.
-- **화면 이동:** `screen-edges.json`에 역할마다 화면에서 화면으로 가는 이동을 적는다. 화면에 보이는 링크는 누르지 않아도 적고, 누르거나 제출해서 주소가 바뀐 것도 적는다. 도착 화면은 진입 판정의 결과를 따른다. 404나 범위 밖이면 버리고, 로그인 화면이나 막힌 화면이면 `isRedirect`다. 주소와 글자가 같은 링크가 연 화면의 절반 이상, 최소 3개에 있으면 `viaGlobalMenu`다. 상태 변경과 삭제 단계에서 넘어간 화면은 적지 않는다. 규칙은 `Edges.java`에 있다. DB 저장은 T71에서 한다.
+- **화면 이동:** `screen-edges.json`에 역할마다 화면에서 화면으로 가는 이동을 적는다. 화면에 보이는 링크는 누르지 않아도 적고, 누르거나 제출해서 주소가 바뀐 것도 적는다. 도착 화면은 진입 판정의 결과를 따른다. 404나 범위 밖이면 버리고, 로그인 화면이나 막힌 화면이면 `isRedirect`다. 주소와 글자가 같은 링크가 연 화면의 절반 이상, 최소 3개에 있으면 `viaGlobalMenu`다. 상태 변경과 삭제 단계에서 넘어간 화면은 적지 않는다. 규칙은 `Edges.java`에 있다. DB 저장은 `ScreenEdgeSaver`가 한다.
 - **판정하려고 연 화면의 요청:** `03-exchanges.json`에는 `load`로 남지만 `inventory.json`에는 세지 않는다. 세면 낮은 역할이 원래 쓰던 API로 보여 권한 의심 표시가 사라진다.
 - **404 화면의 모양:** 역할마다 없는 주소를 한 번 열어 `status-404.json`에 적는다. 구조 해시는 기록만 하고 비교에는 도착한 주소와 글을 쓴다.
 - **시간과 크기:** 응답을 받은 요청에는 `timeMs`(밀리초), `resSizeBytes`(자르기 전 바이트), `resTruncated`가 있다. `03-exchanges.json`, `04-probe-exchanges.json`, `inventory.json`의 `samples`, 다시 부른 `04-replay.json`의 역할별 칸에 적는다. 막은 요청은 응답이 없어 적지 않는다.

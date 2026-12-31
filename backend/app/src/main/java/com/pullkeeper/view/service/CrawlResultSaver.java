@@ -52,6 +52,7 @@ public class CrawlResultSaver {
 	private final EndpointRoleAccessRepository endpointRoleAccesses;
 	private final ExchangeSaver exchangeSaver;
 	private final ResourceOwnerSaver resourceOwnerSaver;
+	private final ScreenEdgeSaver screenEdgeSaver;
 
 	/** 계정 하나로 다시 부르거나 탐침으로 부른 결과. 근거 요청을 찾으려고 계정과 응답 코드를 함께 보관 */
 	private record Replayed(Long accountId, Integer status, AccessJudge.Access access) {
@@ -78,7 +79,6 @@ public class CrawlResultSaver {
 	 */
 	@Transactional
 	public void save(CrawlRun run) {
-		// TODO: 화면 이동 파일(screen-edges.json)은 엔진이 만든 뒤 추가 (T63)
 		Path dir = Path.of(run.getResultDir());
 		EngineResult result = reader.read(dir);
 		RunRoles roles = new RunRoles(run.getConfigSnapshotJson());
@@ -101,6 +101,7 @@ public class CrawlResultSaver {
 		List<Exchange> exchanges = exchangeSaver.save(dir, result, roles, failedNames, screenIds, endpointIds);
 		saveAccesses(found, endpointIds, roles, failedRoles, exchanges);
 		resourceOwnerSaver.save(dir, run.getId(), roles, failedNames);
+		screenEdgeSaver.save(dir, run.getId(), roles, failedNames, screenIds);
 		log.info("엔진 결과 저장 runId={} 화면={} API={} 역할={}", run.getId(), screenIds.size(), found.size(), roles.all().size());
 	}
 
