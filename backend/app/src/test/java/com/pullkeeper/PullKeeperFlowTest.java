@@ -247,6 +247,21 @@ class PullKeeperFlowTest {
 	}
 
 	@Test
+	@DisplayName("대상 웹에 접속하지 못하면 엔진이 적은 이유로 FAILED가 되고, 이전에 성공한 결과를 계속 보여 준다")
+	void unreachableTargetKeepsLastResult() throws Exception {
+		String me = newUser();
+		long id = newProject(me, "http://localhost:9/ok");
+		long done = crawl(me, id, confirmed("SAFE", "http://localhost:9/ok")).get("crawlRunId").asLong();
+		jdbc.update("update projects set target_base_url='http://localhost:9/down' where id=?", id);
+
+		JsonNode run = crawl(me, id, confirmed("SAFE", "http://localhost:9/down"));
+		assertThat(run.get("status").asString()).isEqualTo("FAILED");
+		assertThat(run.get("errorMessage").asString()).isEqualTo("대상 웹에 접속할 수 없습니다.");
+		assertThat(json(call(HttpMethod.GET, "/projects/" + id, null, me)).get("data").get("currentCrawlRunId").asLong())
+				.isEqualTo(done);
+	}
+
+	@Test
 	@DisplayName("엔진이 오류로 끝나거나 멈추면 FAILED가 되고, 엔진이 띄운 프로세스까지 꺼진다")
 	void crawlFailsWhenEngineDies() throws Exception {
 		String me = newUser();

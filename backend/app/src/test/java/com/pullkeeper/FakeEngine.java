@@ -26,6 +26,10 @@ public class FakeEngine {
 			Files.writeString(dir.resolve("child.pid"), String.valueOf(child.pid()));
 			Thread.sleep(60_000);
 		}
+		if (text.contains("/down")) {
+			Files.writeString(dir.resolve("status.json"), "{\"stage\":\"crawl:x\",\"error\":\"대상 웹에 접속할 수 없습니다.\"}");
+			System.exit(1);
+		}
 		if (text.contains("/fail")) {
 			System.exit(1);
 		}
