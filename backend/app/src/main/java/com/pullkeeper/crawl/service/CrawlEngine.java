@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -45,7 +46,7 @@ public class CrawlEngine {
 	void run(CrawlRun run, Consumer<Map<String, Object>> onProgress) throws IOException, InterruptedException {
 		Path jar = findJar();
 		Path dir = Path.of(run.getResultDir());
-		List<RoleAccounts> roles = roleReader.activeRoles(run.getProjectId());
+		List<RoleAccounts> roles = startedRoles(run);
 		Files.createDirectories(dir);
 		try {
 			json.writeValue(dir.resolve("config.json"), config(run, roles));
@@ -67,6 +68,27 @@ public class CrawlEngine {
 			Files.deleteIfExists(dir.resolve(PID_FILE));
 			deleteConfig(dir);
 		}
+	}
+
+	/**
+	 * 시작할 때 복사해 둔 역할과 계정. 대기 중에 추가한 것은 쓰지 않고 지운 것은 그대로 쓴다.
+	 * 로그인 ID, 비밀번호, 일회용 체크는 복사해 두지 않으므로 지금 값을 쓴다 (2.1.3)
+	 */
+	private List<RoleAccounts> startedRoles(CrawlRun run) {
+		Map<Long, List<Long>> accountIds = new LinkedHashMap<>();
+		for (Map<?, ?> role : roleSnapshots(run)) {
+			accountIds.put(number(role.get("roleId")), ((List<?>) role.get("accounts")).stream()
+					.map(account -> number(((Map<?, ?>) account).get("accountId"))).toList());
+		}
+		return roleReader.findRoles(accountIds);
+	}
+
+	private static List<Map<?, ?>> roleSnapshots(CrawlRun run) {
+		return ((List<?>) run.getConfigSnapshotJson().get("roles")).stream().<Map<?, ?>>map(role -> (Map<?, ?>) role).toList();
+	}
+
+	private static long number(Object value) {
+		return ((Number) value).longValue();
 	}
 
 	private void watch(Process process, Path dir, List<RoleAccounts> roles, Consumer<Map<String, Object>> onProgress)
@@ -95,7 +117,10 @@ public class CrawlEngine {
 	private Map<String, Object> config(CrawlRun run, List<RoleAccounts> roles) {
 		boolean full = run.getRunMode() == RunMode.FULL;
 		String target = (String) run.getConfigSnapshotJson().get("targetBaseUrl");
-		int lowest = roles.stream().filter(r -> !r.role().isAnonymous()).mapToInt(r -> r.role().getRankLevel()).max().orElse(0);
+		// 직급 순서도 대기 중에 바뀔 수 있어 시작할 때의 값을 쓴다
+		Map<Long, Integer> ranks = roleSnapshots(run).stream().filter(role -> role.get("rankLevel") != null)
+				.collect(Collectors.toMap(role -> number(role.get("roleId")), role -> (int) number(role.get("rankLevel"))));
+		int lowest = ranks.values().stream().mapToInt(rank -> rank).max().orElse(0);
 		List<Map<String, Object>> engineRoles = new ArrayList<>();
 		for (RoleAccounts r : roles) {
 			if (r.role().isAnonymous()) {
@@ -104,7 +129,7 @@ public class CrawlEngine {
 			}
 			// 우리는 1이 가장 높고 엔진은 클수록 높다
 			for (TargetAccount a : r.accounts()) {
-				engineRoles.add(Map.of("name", engineName(r, a), "level", lowest - r.role().getRankLevel() + 1,
+				engineRoles.add(Map.of("name", engineName(r, a), "level", lowest - ranks.get(r.role().getId()) + 1,
 						"username", a.getLoginId(), "password", decrypt(a)));
 			}
 		}

@@ -8,6 +8,8 @@ import com.pullkeeper.common.crypto.AccountPasswordCipher;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -17,6 +19,7 @@ import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 import java.util.jar.Manifest;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -169,7 +172,14 @@ class PullKeeperFlowTest {
 		MockHttpServletResponse started = startCrawl(user, projectId, body);
 		assertThat(started.getStatus()).isEqualTo(201);
 		assertThat(json(started).get("data").get("status").asString()).isEqualTo("QUEUED");
-		long runId = json(started).get("data").get("crawlRunId").asLong();
+		return waitUntilFinished(user, json(started).get("data").get("crawlRunId").asLong());
+	}
+
+	private long queued(String user, long projectId, String url) throws Exception {
+		return json(startCrawl(user, projectId, confirmed("SAFE", url))).get("data").get("crawlRunId").asLong();
+	}
+
+	private JsonNode waitUntilFinished(String user, long runId) throws Exception {
 		for (int i = 0; i < 150; i++) {
 			JsonNode run = json(call(HttpMethod.GET, "/crawl-runs/" + runId, null, user)).get("data");
 			if (!run.get("finishedAt").isNull()) {
@@ -255,6 +265,61 @@ class PullKeeperFlowTest {
 		long child = Long.parseLong(Files.readString(resultDir(hung).resolve("child.pid")));
 		// 끄라는 신호를 보낸 뒤 실제로 사라지기까지 잠깐 걸릴 수 있다
 		ProcessHandle.of(child).ifPresent(p -> p.onExit().orTimeout(5, TimeUnit.SECONDS).join());
+	}
+
+	@Test
+	@DisplayName("여러 프로젝트를 연달아 시작하면 하나씩 돌고, 앞이 완료되거나 실패하면 다음이 자동으로 시작된다")
+	void queuedRunsStartOneByOne() throws Exception {
+		String me = newUser();
+		// 멈춰서 실패, 오류로 실패, 완료, 완료
+		List<String> urls = Stream.of("hang", "fail", "ok", "ok").map(path -> "http://localhost:9/" + path).toList();
+		List<Long> runs = new ArrayList<>();
+		for (String url : urls) {
+			runs.add(queued(me, newProject(me, url), url));
+		}
+		JsonNode last = json(call(HttpMethod.GET, "/crawl-runs/" + runs.get(3), null, me)).get("data");
+		assertThat(last.get("status").asString()).isEqualTo("QUEUED");
+		assertThat(last.get("queuePosition").asInt()).isGreaterThanOrEqualTo(2);
+
+		List<String> statuses = new ArrayList<>();
+		JsonNode before = null;
+		for (long runId : runs) {
+			JsonNode run = waitUntilFinished(me, runId);
+			statuses.add(run.get("status").asString());
+			if (before != null) {
+				assertThat(LocalDateTime.parse(run.get("startedAt").asString()))
+						.isAfterOrEqualTo(LocalDateTime.parse(before.get("finishedAt").asString()));
+			}
+			before = run;
+		}
+		assertThat(statuses).containsExactly("FAILED", "FAILED", "DONE", "DONE");
+	}
+
+	@Test
+	@DisplayName("대기 중에 추가한 역할은 쓰지 않고 지운 역할은 그대로 쓰며, 로그인 ID와 비밀번호는 고친 값을 쓴다")
+	void waitingRunKeepsItsRoles() throws Exception {
+		String me = newUser();
+		queued(me, newProject(me, "http://localhost:9/hang"), "http://localhost:9/hang");
+		long id = newProject(me, "http://localhost:9/ok");
+		long runId = queued(me, id, "http://localhost:9/ok");
+		JsonNode admin = json(call(HttpMethod.GET, "/projects/" + id + "/roles", null, me)).get("data").get("roles").get(0);
+		// 새 역할을 맨 위에 넣고, 관리자는 로그인 정보를 고치고, 사원은 지운다
+		assertThat(call(HttpMethod.PUT, "/projects/" + id + "/roles", """
+				{"roles":[
+				 {"displayName":"새 역할","accounts":[{"alias":"new1","loginId":"n","password":"새비번","isDisposable":false}]},
+				 {"roleId":%d,"displayName":"관리자","accounts":[{"accountId":%d,"alias":"admin","loginId":"고친아이디","password":"고친비번","isDisposable":false}]}]}
+				""".formatted(admin.get("roleId").asLong(), admin.get("accounts").get(0).get("accountId").asLong()), me).getStatus())
+				.isEqualTo(200);
+		assertThat(jdbc.queryForObject("select status from crawl_runs where id=?", String.class, runId)).isEqualTo("QUEUED");
+
+		JsonNode run = waitUntilFinished(me, runId);
+		assertThat(run.get("status").asString()).isEqualTo("DONE");
+		JsonNode roles = JSON.readTree(Files.readString(resultDir(run).resolve("seen.json"))).get("roles");
+		assertThat(roles.valueStream().map(r -> r.get("name").asString().split("#")[0] + " " + r.get("level").asInt()))
+				.containsExactly("role1 2", "role2 1", "anonymous 0");
+		assertThat(roles.get(0).get("username").asString()).isEqualTo("고친아이디");
+		assertThat(roles.get(0).get("password").asString()).isEqualTo("고친비번");
+		assertThat(roles.get(1).get("username").asString()).isEqualTo("b");
 	}
 
 	@Test
