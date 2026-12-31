@@ -41,6 +41,9 @@ public interface CrawlRunRepository extends JpaRepository<CrawlRun, Long> {
 
 	int countByStatusAndIdLessThan(CrawlRunStatus status, Long id);
 
+	/** 바로 앞 실행. 한 프로젝트의 실행은 번호 순서대로 하나씩만 돈다 (VIEW-013) */
+	Optional<CrawlRun> findFirstByProjectIdAndStatusAndIdLessThanOrderByIdDesc(Long projectId, CrawlRunStatus status, Long id);
+
 	/** 내가 만든 프로젝트의 실행만 찾는다 */
 	@Query("select r from CrawlRun r join Project p on p.id = r.projectId where r.id = :runId and p.createdBy = :userId")
 	Optional<CrawlRun> findOwned(Long runId, Long userId);

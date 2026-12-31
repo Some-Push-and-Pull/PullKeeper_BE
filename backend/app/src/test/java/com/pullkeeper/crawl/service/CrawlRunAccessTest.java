@@ -50,4 +50,13 @@ class CrawlRunAccessTest {
 		assertThatThrownBy(() -> access.requireDone(11L, 8L)).isInstanceOfSatisfying(BusinessException.class,
 				e -> assertThat(e.getErrorCode()).isEqualTo(CrawlErrorCode.RUN_NOT_FOUND));
 	}
+
+	@Test
+	@DisplayName("앞 실행은 같은 프로젝트에서 성공한 실행 중에 찾는다")
+	void findsPreviousDone() {
+		CrawlRun before = CrawlRun.builder().id(9L).build();
+		when(runs.findFirstByProjectIdAndStatusAndIdLessThanOrderByIdDesc(3L, CrawlRunStatus.DONE, 11L))
+				.thenReturn(Optional.of(before));
+		assertThat(access.findPreviousDone(CrawlRun.builder().id(11L).projectId(3L).build())).containsSame(before);
+	}
 }
