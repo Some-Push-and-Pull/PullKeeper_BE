@@ -10,6 +10,36 @@ import java.util.concurrent.atomic.AtomicInteger;
 /** 자체 점검: 보내도 되는 요청인지, 비밀번호 가리기, 바뀐 버튼 찾기, 범위 밖 리다이렉트 차단, 늦은 응답의 동작 기록, 공개 API 문서 찾기, 역할별 화면 진입 판정, 화면 사진, 폼 제출, HAR 저장. 실행: java -cp ... apimapper.SelfTest */
 public class SelfTest {
     static void eq(Object a, Object b) { if (!Objects.equals(a, b)) throw new AssertionError(a + " != " + b); }
+    /** 놓쳤을 수 있는 것 (3.9.4): 부르지 않은 주소만 후보로 남기고, 새 API 가 더 늘지 않은 때를 찾는다 */
+    static void missing() throws Exception {
+        Model.Endpoint post = new Model.Endpoint(); post.key = "POST /api/send"; post.template = "/api/send"; Model.Endpoint probed = new Model.Endpoint(); probed.key = "GET /api/export"; probed.template = "/api/export"; probed.probed = true;
+        List<Model.Candidate> cs = new ArrayList<>(); for (String t : List.of("/api/send", "/api/export", "/api/ghost", "/api/word")) { var c = new Model.Candidate(); c.template = t; c.source = "js-bundle"; c.dictionary = t.endsWith("word"); cs.add(c); }
+        Model.ProbeRow gone = new Model.ProbeRow(); gone.template = "/api/ghost"; Model.Cell none = new Model.Cell(); none.result = "NOT_FOUND"; gone.roles.put("a", none);
+        Model.Exchange x = new Model.Exchange(); x.role = "a"; x.method = "POST"; x.url = "http://h/api/send"; x.ts = 90_000;
+        Model.Summary s = new Model.Summary(); s.role = "a"; s.ok = true; s.startedAt = 1; s.endedAt = 600_000;
+        java.util.function.Supplier<Missing.Estimate> find = () -> Missing.find(List.of(s), List.of(x), List.of(post, probed), cs, List.of(gone), List.of());
+        var e = find.get();
+        eq(e.candidates().stream().map(Missing.Unlisted::path).toList(), List.of("/api/export"));
+        eq(e.discovery().size(), 10); eq(e.discovery().get(0).total(), 0); eq(e.discovery().get(1).newApis(), 1); eq(e.discovery().get(9).total(), 1);
+        eq(e.saturatedAt(), "1970-01-01T00:06:30Z"); s.endedAt = 200_000; eq(find.get().saturatedAt(), "1970-01-01T00:03:20Z"); // 5분이 지나기 전에 끝나면 끝난 때
+        s.limit = "pages"; s.limitPage = "/b"; eq(find.get().saturatedAt(), null); eq(find.get().budget(), List.of(new Missing.Budget("a", "pages", "/b")));
+
+        // 한도에 걸리면 열지 못한 화면과 누르지 못한 버튼을 남긴다
+        String page = "<script>const u='/api/late'</script><a href=/one>1</a> <a href=/two>2</a> <button>가</button><p><button>나</button></p><div><b><button>다</button></b></div>";
+        var web = srv(r -> send(r, 200, page));
+        for (String limit : List.of("maxPagesPerRole", "maxClicksPerPage")) {
+            java.nio.file.Path out = java.nio.file.Files.createTempDirectory("missing"), file = out.resolve("config.json");
+            Util.M.writeValue(file.toFile(), Map.of("target", "http://127.0.0.1:" + web.getAddress().getPort() + "/", "outDir", out.toString(), "roles", List.of(Map.of("name", "anonymous", "level", 0)), "crawl", Map.of("readOnly", true, "screenshots", false, limit, 1), "discover", Map.of("useKatana", false, "dictionaryProbe", false)));
+            Main.cfg = Cfg.load(file); Guard.active = Main.cfg; Throttle.begin(Main.cfg); Main.run();
+            var j = Util.M.readTree(out.resolve("missing-estimate.json").toFile()); boolean pages = limit.startsWith("maxPages");
+            eq(j.get("unvisited").size(), pages ? 2 : 0); eq(j.get("budget").size(), pages ? 1 : 0); eq(j.get("saturatedAt").isNull(), pages);
+            eq(j.get("unclicked").get(0).get("reason").asText(), pages ? "화면 수 한도" : "동작 수 한도");
+            Main.cfg = null; Guard.active = null;
+        }
+        web.stop(0);
+        System.out.println("ok 놓쳤을 수 있는 것을 모음");
+    }
+
     static String sim(List<String> items, String t, boolean last) {
         List<Model.Item> l = new ArrayList<>();
         for (String x : items) { var i = new Model.Item(); i.sig = "BUTTON||" + x + "|button#0"; i.text = x; l.add(i); }
@@ -735,7 +765,7 @@ public class SelfTest {
 
         guard();
         mask();
-        stack(); site();
+        stack(); site(); missing();
         docs(); access(); shots();
         replay(); peers(); safe(true); safe(false); forms(true); forms(false); har(); screens("/login"); screens("/signin"); edges(); origin(); throttled();
 
