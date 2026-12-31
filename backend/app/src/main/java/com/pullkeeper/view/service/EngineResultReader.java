@@ -5,6 +5,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
@@ -45,6 +46,12 @@ class EngineResultReader {
 	List<ScreenEdgeSaver.Edge> readEdges(Path dir) {
 		return Files.exists(dir.resolve("screen-edges.json"))
 				? List.of(read(dir, "screen-edges.json", ScreenEdgeSaver.Edge[].class)) : List.of();
+	}
+
+	/** 사이트 유형과 기술 스택. 예전 결과면 파일이 없음 */
+	Optional<Fingerprint> readFingerprint(Path dir) {
+		return Files.exists(dir.resolve("01-fingerprint.json"))
+				? Optional.of(read(dir, "01-fingerprint.json", Fingerprint.class)) : Optional.empty();
 	}
 
 	private <T> T read(Path dir, String name, Class<T> type) {
