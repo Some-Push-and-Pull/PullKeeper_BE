@@ -3,6 +3,7 @@ package com.pullkeeper.view.controller;
 import com.pullkeeper.auth.entity.User;
 import com.pullkeeper.auth.security.CurrentUser;
 import com.pullkeeper.view.dto.ExportFile;
+import com.pullkeeper.view.service.EndpointExportService;
 import com.pullkeeper.view.service.PostmanExportService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -19,7 +20,17 @@ import org.springframework.web.bind.annotation.RestController;
 @RequiredArgsConstructor
 public class ExportController {
 
+	private static final MediaType XLSX =
+			MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+
+	private final EndpointExportService endpointExportService;
 	private final PostmanExportService postmanExportService;
+
+	@Operation(summary = "VIEW-011 API 목록 엑셀 파일 받기")
+	@GetMapping("/crawl-runs/{runId}/exports/endpoints")
+	public ResponseEntity<byte[]> endpoints(@CurrentUser User me, @PathVariable Long runId) {
+		return download(endpointExportService.export(runId, me.getId()), XLSX);
+	}
 
 	@Operation(summary = "VIEW-012 Postman 파일 받기", description = "Postman에 바로 넣을 수 있게 data로 감싸지 않음")
 	@GetMapping("/crawl-runs/{runId}/exports/postman")
