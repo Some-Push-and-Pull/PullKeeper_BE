@@ -734,7 +734,7 @@ public class SelfTest {
     /** 폼 제출: 직접 만든 드롭다운, 오류가 가리킨 칸만 고치기, 세 번까지, 이유 기록, 안전 모드 */
     static void forms(boolean readOnly) throws Exception {
         List<String> calls = Collections.synchronizedList(new ArrayList<>());
-        String js = "<script>const val = (f) => Object.fromEntries([...f.querySelectorAll('input')].map((e) => [e.name, e.value])); async function go(e, u, b) { e.preventDefault(); const f = e.target, r = await fetch(u, { method: 'POST', body: JSON.stringify({ ...val(f), ...b }) }), j = await r.json().catch(() => ({})); f.querySelector('.error-text').textContent = r.ok ? '' : j.message || ''; }</script>";
+        String js = "<script>const val = (f) => Object.fromEntries([...f.querySelectorAll('input, textarea')].map((e) => [e.name, e.value])); async function go(e, u, b) { e.preventDefault(); const f = e.target, r = await fetch(u, { method: 'POST', body: JSON.stringify({ ...val(f), ...b }) }), j = await r.json().catch(() => ({})); f.querySelector('.error-text').textContent = r.ok ? '' : j.message || ''; }</script>";
         Map<String, String> pages = new HashMap<>();
         // 역할 표시가 없는 드롭다운 하나, 버튼 목록 하나. 고르지 않으면 400
         pages.put("/drop", js + "<form onsubmit=\"go(event, '/api/drop', { kind: k.textContent, city: c.textContent })\"><input name=title><div class=select-box><div id=k style='cursor:pointer' onclick=\"l.hidden = false\">선택하세요</div><ul id=l hidden><li onclick=\"k.textContent = '회의'; l.hidden = true\">회의</li><li onclick=\"k.textContent = '휴가'; l.hidden = true\">휴가</li></ul></div>"
@@ -747,25 +747,34 @@ public class SelfTest {
         pages.put("/native", js + "<form onsubmit=\"go(event, '/api/native')\"><input name=title><input name=code pattern='[0-9]{6}' required><p class=error-text></p><button type=submit>저장</button></form>");
         pages.put("/find", "<form action=/found><input name=q><button type=submit>검색</button></form>"); pages.put("/found", "<h1>결과</h1>");
         pages.put("/pw", js + "<form onsubmit=\"go(event, '/api/pw')\"><input name=nick><input type=password name=secret><p class=error-text></p><button type=submit>저장</button></form>");
+        // 멘션 목록이 달린 여러 줄 칸, 주소에 session 이 든 저장, 저장 뒤 토큰 갱신 (이슈 113)
+        pages.put("/talk", js + "<form onsubmit=\"go(event, '/api/talk')\"><textarea name=body role=combobox aria-autocomplete=list></textarea><p class=error-text></p><button type=submit>등록</button></form>");
+        pages.put("/chat", js + "<form onsubmit=\"go(event, '/api/chat/sessions')\"><input name=q><p class=error-text></p><button type=submit>보내기</button></form>");
+        pages.put("/again", js + "<form onsubmit=\"go(event, '/api/again').catch(() => {}).then(() => fetch('/api/auth/refresh', { method: 'POST' }))\"><input name=title><p class=error-text></p><button type=submit>저장</button></form>");
         var s = srv(x -> {
             String p = x.getRequestURI().getPath(), b = new String(x.getRequestBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8); if (!x.getRequestMethod().equals("GET")) calls.add(p + " " + b);
             x.getResponseHeaders().add("content-type", (p.startsWith("/api") ? "application/json" : "text/html") + "; charset=utf-8");
             if (!p.startsWith("/api")) { send(x, pages.containsKey(p) ? 200 : 404, pages.getOrDefault(p, "x")); return; }
-            boolean fine = switch (p) { case "/api/drop" -> (b.contains("회의") || b.contains("휴가")) && b.contains("서울"); case "/api/fix" -> b.contains("010-1234-5678"); case "/api/native" -> true; default -> false; };
+            boolean fine = switch (p) { case "/api/drop" -> (b.contains("회의") || b.contains("휴가")) && b.contains("서울"); case "/api/fix" -> b.contains("010-1234-5678"); case "/api/talk" -> b.contains("자동 입력 본문"); case "/api/native", "/api/chat/sessions", "/api/auth/refresh" -> true; default -> false; };
             send(x, fine ? 201 : p.equals("/api/dup") ? 409 : p.equals("/api/bad") ? 500 : 400, fine ? "{}" : "{\"message\":\"" + Map.of("/api/fix", "연락처 형식이 아닙니다 (전화번호)", "/api/dup", "이미 있는 별명입니다", "/api/bad", "서버 오류").getOrDefault(p, "값을 확인하세요") + "\"}");
         });
-        Cfg c = new Cfg(); c.target = "http://127.0.0.1:" + s.getAddress().getPort() + "/"; c.scope = List.of("127.0.0.1"); c.crawl.readOnly = readOnly; c.crawl.allowPasswordForms = true; c.crawl.dummyEmail = "apimapper@example.com"; c.crawl.dummyEmails = List.of("apimapper@example.com"); c.apiPrefix = "/api"; c.exemptRx = Util.rx("login|refresh"); Guard.active = c; Crawl.FORMS.clear();
+        Cfg c = new Cfg(); c.target = "http://127.0.0.1:" + s.getAddress().getPort() + "/"; c.scope = List.of("127.0.0.1"); c.crawl.readOnly = readOnly; c.crawl.allowPasswordForms = true; c.crawl.dummyEmail = "apimapper@example.com"; c.crawl.dummyEmails = List.of("apimapper@example.com"); c.apiPrefix = "/api"; c.exemptRx = Util.rx("refresh|token|login|signin|session"); Guard.active = c; Crawl.FORMS.clear();
         var r = new Cfg.Role(); r.name = "staff"; r.username = "u1"; r.level = 1; c.roles.add(r); Map<String, Model.FormLog> got = new HashMap<>();
         try (var b = new Util.Session(c)) {
             Crawl k = new Crawl(c, r, new ArrayList<>()); k.context = b.browser.newContext(Util.ctxOpts()); var w = Util.scopeGuard(k.context, c); w.role = r; w.onBlocked = k::hold; w.onRedirect = k::holdRedirect;
             k.stamp(); k.context.onRequestFinished(q -> { var z = q.response(); if (z != null && Crawl.apiLike(q, z, "/api")) { k.state.reqCount++; k.sink.add(k.exchange(q, z, Crawl.bodyText(z))); } });
             k.page = k.context.newPage(); k.state.pwCurrent = "Test-pw-12345";
-            for (String u : List.of("/drop", "/fix", "/dup", "/bad", "/off", "/none", "/native", "/find", "/pw")) {
+            for (String u : List.of("/drop", "/fix", "/dup", "/bad", "/off", "/none", "/native", "/find", "/pw", "/talk", "/chat", "/again")) {
                 Util.open(k.page, c.target + u.substring(1)); k.state.page = u; Util.settle(k.page); k.fillAndSubmit(k.forms().first()); eq(Crawl.FORMS.size(), got.size() + 1); got.put(u, Crawl.FORMS.get(got.size()));
             }
         }
         Map<String, String> end = new TreeMap<>(); got.forEach((u, f) -> end.put(u, f.result + " " + f.reason + " " + f.attempts.size()));
         for (var f : got.values()) eq(f.reason != null, f.result.matches("FAILED|NOT_SENT")); // 실패한 폼마다 이유
+        eq(end.remove("/talk"), readOnly ? "HELD null 1" : "SENT null 1"); eq(got.get("/talk").attempts.get(0).values.get("body"), "apimapper 자동 입력 본문"); // 글자를 넣어 보낸다
+        eq(end.remove("/again"), readOnly ? "HELD null 1" : "FAILED VALIDATION 3"); for (var a : got.get("/again").attempts) eq(a.url.endsWith("/api/again"), true); // 토큰 갱신을 폼의 응답으로 보지 않는다
+        String chat = end.remove("/chat"); if (readOnly) { eq(chat, "HELD null 1"); eq(got.get("/chat").attempts.get(0).url.endsWith("/api/chat/sessions"), true); } // 막은 저장은 주소에 session 이 있어도 보류
+        eq(Missing.find(List.of(), List.of(), List.of(), List.of(), List.of(), new ArrayList<>(got.values())).forms().stream().anyMatch(m -> readOnly || m.page().equals("/talk")), false); // 막은 폼은 막힌 폼 목록에 없다
+        calls.removeIf(q -> q.matches("/api/(talk|chat|again|auth)\\b.*") && (!readOnly || q.startsWith("/api/auth/refresh")));
         if (readOnly) {
             eq(end, new TreeMap<>(Map.of("/drop", "HELD null 1", "/fix", "HELD null 1", "/dup", "HELD null 1", "/bad", "HELD null 1", "/off", "NOT_SENT DISABLED 1", "/none", "NOT_SENT NO_REQUEST 1", "/native", "NOT_SENT NO_REQUEST 1", "/find", "SENT null 1", "/pw", "HELD null 1"))); eq(calls, List.of());
         } else {

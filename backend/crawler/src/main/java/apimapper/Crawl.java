@@ -247,7 +247,7 @@ class Crawl {
     /** 직접 만든 드롭다운: 눌러서 목록을 열고 선택지 하나를 고른다. 목록이 안 나오는 입력 겸용 칸에는 글자를 넣는다 */
     static int fillCombos(Locator scope, Page pg, int variant) {
         ok(() -> scope.first().evaluate(DROPS));
-        Locator cs = scope.locator("[role=combobox]:visible:not(select), [aria-haspopup=listbox]:visible:not([role=combobox]):not(select), [data-am-dd]:visible");
+        Locator cs = scope.locator("[role=combobox]:visible:not(select, textarea), [aria-haspopup=listbox]:visible:not([role=combobox], select, textarea), [data-am-dd]:visible");
         int n = Math.min(cnt(cs), 6), used = 0;
         for (int i = 0; i < n; i++) {
             Locator cb = cs.nth(i);
@@ -305,7 +305,7 @@ class Crawl {
                     el.fill(v, fo(1500)); ok(() -> el.press("Enter")); sleep(page, 1200);
                     continue;
                 }
-                if ("combobox".equals(el.getAttribute("role"))) continue; // 목록에서 고르는 칸은 fillCombos 가 채운다
+                if ("combobox".equals(el.getAttribute("role")) && !tag.equals("textarea")) continue; // 목록에서 고르는 칸은 fillCombos 가 채운다. 여러 줄 칸은 @멘션 목록이 달린 글 칸이라 글자를 넣는다
                 if (choices && (type.equals("search") || has(FIND_HINT, hint))) continue;
                 String cur = el.inputValue();
                 if (variant == 0 && !cur.isEmpty()) { // 수정 폼은 그대로 두면 '변경 없음'이 되므로 뒤에 표시를 붙여 실제로 바꾼다
@@ -327,7 +327,7 @@ class Crawl {
                 String tag = (String) el.evaluate("(e) => (e.isContentEditable && !/^(INPUT|TEXTAREA)$/.test(e.tagName) ? 'editable' : e.tagName.toLowerCase())"), msg = el.getAttribute("data-am-err");
                 if (tag.equals("select")) { int on = el.locator("option").count(); if (on > 1) el.selectOption(new SelectOption().setIndex(on - 1)); continue; }
                 if (tag.equals("editable")) { el.fill(dummy("text", "textarea", 1, k), fo(1500)); continue; }
-                if ("combobox".equals(el.getAttribute("role")) || !tag.matches("input|textarea")) { drop = true; continue; }
+                if ("combobox".equals(el.getAttribute("role")) && !tag.equals("textarea") || !tag.matches("input|textarea")) { drop = true; continue; }
                 String t0 = el.getAttribute("type"), type = t0 == null || t0.isEmpty() ? "text" : t0.toLowerCase(Locale.ROOT);
                 if (type.matches("file|password") || el.isDisabled() || el.getAttribute("readonly") != null) continue;
                 if (type.equals("checkbox")) { el.check(ck); continue; }
@@ -474,9 +474,9 @@ class Crawl {
         for (Object o : got.get("values") instanceof List<?> l ? l : List.of()) { List<?> v = (List<?>) o; String t = String.valueOf(v.get(2)); out.merge(cut(String.valueOf(v.get(0)), 60), "password".equals(v.get(1)) ? Mask.tag(t.length()) : Mask.content(t), (a, b) -> a + ", " + b); }
         return out;
     }
-    /** 제출로 나간 요청: 저장 요청을 먼저, 그중 막은 것과 실패한 것을 먼저 본다. 토큰 갱신은 뺀다 */
+    /** 제출로 나간 요청: 저장 요청을 먼저, 그중 막은 것과 실패한 것을 먼저 본다. 로그인과 토큰 갱신은 뺀다 (막은 요청은 Guard 가 둘 다 아니라고 본 것이라 남긴다) */
     private Exchange answer(int from) {
-        List<Exchange> l = sink.subList(Math.min(from, sink.size()), sink.size()).stream().filter(x -> x.did != null && x.did.startsWith("submit:") && !isPolling(x.url) && (READ.contains(x.method) || !has(cfg.exemptRx, or(() -> U.of(x.url).pathname, "")))).toList();
+        List<Exchange> l = sink.subList(Math.min(from, sink.size()), sink.size()).stream().filter(x -> x.did != null && x.did.startsWith("submit:") && !isPolling(x.url) && (READ.contains(x.method) || x.isHeld() || !has(cfg.exemptRx, or(() -> U.of(x.url).pathname, "")))).toList();
         List<Exchange> w = l.stream().filter(x -> !READ.contains(x.method)).toList(); if (!w.isEmpty()) l = w;
         for (Exchange x : l) if (x.isHeld()) return x;
         for (Exchange x : l) if (x.status >= 400) return x;
