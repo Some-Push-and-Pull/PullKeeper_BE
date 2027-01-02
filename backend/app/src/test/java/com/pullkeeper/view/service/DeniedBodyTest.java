@@ -43,6 +43,13 @@ class DeniedBodyTest {
 	}
 
 	@Test
+	@DisplayName("한글이 유니코드 번호로 적힌 JSON도 권한 거부를 찾는다")
+	void readsEscapedKorean() {
+		assertThat(denied(200, "{\"success\":false,\"message\":\"\\uad8c\\ud55c\\uc774 \\uc5c6\\uc2b5\\ub2c8\\ub2e4\"}")).isTrue();
+		assertThat(denied(200, "{\"success\":false,\"message\":\"\\uc774\\ubbf8 \\uc800\\uc7a5\\ub428\"}")).isFalse();
+	}
+
+	@Test
 	@DisplayName("로그인이나 인증이라는 글자가 있어도 다른 이유의 실패이거나 성공이면 권한 거부가 아니다")
 	void ignoresFailureLikeRefusal() {
 		assertThat(List.of("\"message\":\"이미 사용 중인 로그인 아이디입니다\"", "\"message\":\"인증번호가 틀렸습니다\"",
