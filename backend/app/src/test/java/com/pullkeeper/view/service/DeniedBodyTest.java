@@ -35,6 +35,24 @@ class DeniedBodyTest {
 	}
 
 	@Test
+	@DisplayName("실패이면서 이유가 권한이나 로그인이면 엔진처럼 권한 거부다")
+	void matchesEngineRefusal() {
+		assertThat(List.of("\"message\":\"로그인이 필요합니다.\"", "\"message\":\"로그인 후 이용해 주세요\"", "\"message\":\"접근할 수 없는 메뉴입니다\"",
+				"\"code\":403", "\"errorCode\":\"401\"", "\"detail\":\"You must log in\"", "\"reason\":\"unauthenticated\""))
+				.allMatch(reason -> denied(200, "{\"success\":false," + reason + "}"));
+	}
+
+	@Test
+	@DisplayName("로그인이나 인증이라는 글자가 있어도 다른 이유의 실패이거나 성공이면 권한 거부가 아니다")
+	void ignoresFailureLikeRefusal() {
+		assertThat(List.of("\"message\":\"이미 사용 중인 로그인 아이디입니다\"", "\"message\":\"인증번호가 틀렸습니다\"",
+				"\"message\":\"File type not allowed\"", "\"code\":\"DUPLICATED\",\"id\":403"))
+				.noneMatch(reason -> denied(200, "{\"success\":false," + reason + "}"));
+		assertThat(denied(200, "{\"success\":true,\"message\":\"로그인이 필요합니다\"}")).isFalse();
+		assertThat(denied(200, "{\"message\":\"로그인이 필요합니다\"}")).isFalse();
+	}
+
+	@Test
 	@DisplayName("200번대가 아닌 응답은 상태 코드로 판정하므로 보지 않는다")
 	void ignoresErrorStatus() {
 		assertThat(denied(403, "{\"code\":\"FORBIDDEN\"}")).isFalse();
