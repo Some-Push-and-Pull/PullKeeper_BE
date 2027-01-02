@@ -18,6 +18,9 @@ final class DeniedBody {
 			+ "|로그인(?:이|을)? ?(?:필요|후|하세요|해 ?주|하지 않)|인증(?:이|을|정보가)? ?(?:필요|없|되지 않|받지 않)", Pattern.CASE_INSENSITIVE);
 	private static final Pattern REFUSED_CODE = Pattern.compile("40[13]");
 
+	/** JSON으로 읽어 볼 본문. 한글이 유니코드 번호로 적힌 본문은 읽기 전에 문구를 찾을 수 없어 모두 포함 */
+	private static final Pattern CANDIDATE = Pattern.compile(REFUSED.pattern() + "|40[13]|\\\\u[0-9a-f]{4}", Pattern.CASE_INSENSITIVE);
+
 	private DeniedBody() {
 	}
 
@@ -31,7 +34,7 @@ final class DeniedBody {
 
 	/** error나 code가 권한 거부이거나, success가 false이고 이유가 권한이나 로그인. 중복 저장 같은 실패는 제외 */
 	private static boolean isDenied(String body, JsonMapper json) {
-		if (body == null || !body.strip().startsWith("{") || !REFUSED.matcher(body).find() && !REFUSED_CODE.matcher(body).find()) {
+		if (body == null || !body.strip().startsWith("{") || !CANDIDATE.matcher(body).find()) {
 			return false;
 		}
 		Map<?, ?> fields;
