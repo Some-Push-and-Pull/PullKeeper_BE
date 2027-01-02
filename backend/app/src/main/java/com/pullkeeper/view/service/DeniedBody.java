@@ -6,12 +6,17 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import tools.jackson.databind.json.JsonMapper;
 
-/** 상태 코드가 200번대인데 내용은 권한 거부인 응답 찾기 (3.7.3, 4.2.3) */
+/** 상태 코드가 200번대인데 내용은 권한 거부인 응답 찾기 (3.7.3, 4.2.3). 엔진의 Replay.classify와 같은 기준 */
 final class DeniedBody {
 
-	private static final Pattern DENIED = Pattern.compile(
-			"FORBIDDEN|UNAUTHORI[SZ]ED|NOT[_ ]AUTHORI[SZ]ED|ACCESS[_ ]?DENIED|PERMISSION[_ ]DENIED|NO[_ ]PERMISSION"
-					+ "|권한이?\\s*(?:없|부족)|접근이?\\s*(?:거부|불가|제한)", Pattern.CASE_INSENSITIVE);
+	/** error나 code에 있으면 success가 없어도 거부 */
+	private static final Pattern DENIED = Pattern.compile("forbidden|unauthori|not[_ ]authori|denied|no[_ ]permission"
+			+ "|권한이?\\s*(?:없|부족)|접근이?\\s*(?:거부|불가|제한)", Pattern.CASE_INSENSITIVE);
+	/** success가 false일 때만 보는 넓은 문구. 로그인하지 않아 거부한 응답 포함 */
+	private static final Pattern REFUSED = Pattern.compile("forbidden|unauthori|not[_ ]authori|unauthenticated|denied|permission|privilege"
+			+ "|log ?in required|(?:please|must|need to) (?:log|sign) ?in|권한이?\\s*(?:없|부족|필요)|접근.{0,8}(?:거부|제한|불가|없)"
+			+ "|로그인(?:이|을)? ?(?:필요|후|하세요|해 ?주|하지 않)|인증(?:이|을|정보가)? ?(?:필요|없|되지 않|받지 않)", Pattern.CASE_INSENSITIVE);
+	private static final Pattern REFUSED_CODE = Pattern.compile("40[13]");
 
 	private DeniedBody() {
 	}
@@ -24,9 +29,9 @@ final class DeniedBody {
 		return status != null && status / 100 == 2;
 	}
 
-	/** error나 code가 권한 거부이거나, success가 false이고 안내 문구가 권한 거부. 중복 저장 같은 실패는 제외 */
+	/** error나 code가 권한 거부이거나, success가 false이고 이유가 권한이나 로그인. 중복 저장 같은 실패는 제외 */
 	private static boolean isDenied(String body, JsonMapper json) {
-		if (body == null || !body.strip().startsWith("{") || !DENIED.matcher(body).find()) {
+		if (body == null || !body.strip().startsWith("{") || !REFUSED.matcher(body).find() && !REFUSED_CODE.matcher(body).find()) {
 			return false;
 		}
 		Map<?, ?> fields;
@@ -36,11 +41,16 @@ final class DeniedBody {
 			// 20,000자에서 잘린 본문은 JSON으로 읽을 수 없음. 거부 응답은 짧아 잘리지 않음
 			return false;
 		}
-		return matches(fields, "error", "code")
-				|| Boolean.FALSE.equals(fields.get("success")) && matches(fields, "status", "message", "msg");
+		if (DENIED.matcher(values(fields, "error", "code")).find()) {
+			return true;
+		}
+		return Boolean.FALSE.equals(fields.get("success"))
+				&& (REFUSED.matcher(values(fields, "code", "error", "errorCode", "status", "message", "msg", "detail", "reason")).find()
+						|| Stream.of("code", "errorCode", "status")
+								.anyMatch(name -> REFUSED_CODE.matcher(String.valueOf(fields.get(name))).matches()));
 	}
 
-	private static boolean matches(Map<?, ?> fields, String... names) {
-		return DENIED.matcher(Stream.of(names).map(name -> String.valueOf(fields.get(name))).collect(Collectors.joining("\n"))).find();
+	private static String values(Map<?, ?> fields, String... names) {
+		return Stream.of(names).map(name -> String.valueOf(fields.get(name))).collect(Collectors.joining("\n"));
 	}
 }
